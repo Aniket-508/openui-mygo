@@ -1,0 +1,75 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Aniket-508/openui-mygo/examples"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestStopAndReplay(t *testing.T) {
+	tt := ui.NewTester(newChat().view, width, height)
+	tt.Advance(2 * lineDelay)
+	if err := tt.Click("Stop"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(3 * time.Second)
+	if !tt.HasText("Stopped") || !tt.HasText("Weekly orders") || tt.HasText("Orders: 421") {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.Click("Replay response"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(3 * time.Second)
+	if !tt.HasText("Orders: 421") || !tt.HasText("Complete") {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestSwitchDuringStream(t *testing.T) {
+	tt := ui.NewTester(newChat().view, width, height)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The previous response's timer fires halfway through the first new line.
+	tt.Advance(lineDelay / 2)
+	click("Sign up")
+	tt.Advance(lineDelay / 2)
+	click("Copy source")
+	first, _, _ := strings.Cut(examples.Signup, "\n")
+	if got := tt.Clipboard(); got != first+"\n" {
+		t.Fatalf("expected only the first sign-up line, copied %q", got)
+	}
+
+	click("Message")
+	tt.Type("How much per guest?")
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(3 * time.Second)
+	click("Copy source")
+	if got := tt.Clipboard(); got != examples.Tickets {
+		t.Fatalf("interrupted responses leaked into tickets: %q", got)
+	}
+	click("Add guest")
+	click("Confirm selection")
+	if !tt.HasText("Total: $72") || !tt.HasText("Passes selected: 3") {
+		t.Fatalf("expected recalculated price and host event: %q", tt.Texts())
+	}
+
+	click("Message")
+	tt.Type("Weather tomorrow?")
+	tt.Key(0, ui.KeyEnter)
+	if !tt.HasText("Try one of") || !tt.HasText("Total: $72") {
+		t.Fatal("unknown topic should give a hint without dropping the current response")
+	}
+	click("Tickets")
+	tt.Advance(3 * time.Second)
+	if !tt.HasText("Total: $48") || tt.HasText("Passes selected: 3") {
+		t.Fatalf("replaying the same response retained state or events: %q", tt.Texts())
+	}
+}
