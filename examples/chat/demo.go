@@ -14,7 +14,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const fps = 24
+const (
+	fps = 24
+	// duration is the video's length in seconds: the last cue plus a beat.
+	duration = 34
+)
 
 // Times are seconds on the MyGo tester clock, not sleeps. Target visible
 // controls by label so a layout change cannot silently click something else.
@@ -44,6 +48,12 @@ var walkthrough = []cue{
 	{at: 21.35, click: "Add guest", want: "Total: $72"},
 	{at: 22.85, click: "Confirm selection", want: "Total: $96"},
 	{at: 23.65, want: "Received locally: Passes selected: 4", shot: "tickets"},
+	{at: 24.45, click: "Showcase"},
+	{at: 29.6, click: "Notes", want: "Complete"},
+	{at: 30.6, click: "How do I try it?", want: "Why native?"},
+	{at: 31.7, click: "Feedback", want: "Run the chat example from the repository root:"},
+	{at: 32.7, click: "Forms", want: "Pick at least one"},
+	{at: 33.4, want: "Form state", shot: "showcase"},
 }
 
 func writePNG(path string, img image.Image) error {
@@ -90,7 +100,7 @@ func (a *chat) play(dir string, video io.Writer) error {
 	var fromX, fromY float32
 	var typing []rune
 	var keyAt, releaseAt int
-	for frame := range 25 * fps {
+	for frame := range duration * fps {
 		tt.Advance(start.Add(time.Second * time.Duration(frame) / fps).Sub(tt.Now()))
 		if p.pressed && frame == releaseAt {
 			p.pressed = false
@@ -161,9 +171,13 @@ func (a *chat) record(dir string) error {
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	movie := filepath.Join(tmp, "demo.mp4")
+	// Each streamed line scrolls a whole panel by a line or more, beyond
+	// x264's default ±16 pixel motion search; a wider search encodes those
+	// frames as moves instead of new pictures, halving the file.
 	encoder := exec.Command("ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgba",
 		"-video_size", fmt.Sprintf("%dx%d", width*3/2, height*3/2), "-framerate", fmt.Sprint(fps), "-i", "pipe:0",
-		"-c:v", "libx264", "-crf", "15", "-pix_fmt", "yuv420p", "-movflags", "+faststart", movie)
+		"-c:v", "libx264", "-crf", "15", "-preset", "slow", "-x264-params", "me=umh:merange=96",
+		"-pix_fmt", "yuv420p", "-movflags", "+faststart", movie)
 	encoder.Stderr = os.Stderr
 	pipe, err := encoder.StdinPipe()
 	if err != nil {
@@ -189,7 +203,7 @@ func (a *chat) record(dir string) error {
 	if err := gif.Run(); err != nil {
 		return err
 	}
-	for _, name := range []string{"orders.png", "signup.png", "tickets.png", "demo.mp4", "preview.gif"} {
+	for _, name := range []string{"orders.png", "signup.png", "tickets.png", "showcase.png", "demo.mp4", "preview.gif"} {
 		if err := os.Rename(filepath.Join(tmp, name), filepath.Join(dir, name)); err != nil {
 			return err
 		}

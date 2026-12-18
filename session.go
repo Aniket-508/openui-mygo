@@ -10,6 +10,12 @@
 // pure Go; this package adds the component catalog, the native widgets and
 // the safety rules a desktop host needs around untrusted model output.
 //
+// The catalog holds the official OpenUI components by their official names
+// and positional signatures, so programs written for the official prompt
+// render unchanged. An app adds components of its own with a Library:
+// Register a ComponentDef with the View that draws it, then start sessions
+// with Library.NewSession and teach the model with Library.SystemPrompt.
+//
 // Run the offline demo with `go run ./examples/chat`. For a standalone view,
 // set OPENUI_FILE to a .oui path and run `go run ./examples/renderer`. Print
 // the catalog's LibrarySpec with `go run ./examples/spec` and its system
@@ -99,6 +105,7 @@ type tools struct{ queries, mutations []string }
 // Session owns one mounted response. Use it on MyGo's UI thread and never
 // copy it. Evaluation runs only when the program or its inputs change.
 type Session struct {
+	cat        *catalog
 	phase      Phase
 	generation uint64
 	source     string
@@ -107,9 +114,12 @@ type Session struct {
 	root       *element
 	controls   map[string]*control
 	fields     []*control
-	focus      string
-	tabs       map[string]string
-	issues     []Diagnostic
+	// mutations names the program's Mutation statements: a primary form
+	// button validates before it runs one, but not before it runs a Query.
+	mutations []string
+	focus     string
+	tabs      map[string]string
+	issues    []Diagnostic
 	// actionIssue is why the last press did not do all it asked for.
 	actionIssue *Diagnostic
 	events      []Event
@@ -120,9 +130,6 @@ type Session struct {
 	// configured applies to the next response; allowed to this one.
 	configured, allowed tools
 }
-
-// NewSession returns an Idle session.
-func NewSession() *Session { return &Session{} }
 
 // Phase reports where the current response is in its lifetime.
 func (s *Session) Phase() Phase { return s.phase }
@@ -177,9 +184,14 @@ func (s *Session) accept(text string, size int) bool {
 // Begin clears prior state, events and pending tool calls and returns the
 // token required for every operation on this stream.
 func (s *Session) Begin() uint64 {
+	cat := s.cat
+	if cat == nil {
+		// A zero Session renders the built-in components.
+		cat = defaultCatalog()
+	}
 	*s = Session{
-		phase: Streaming, generation: s.generation + 1,
-		stream: openuilang.NewStream(library()), runtime: openuilang.NewRuntime(library()),
+		cat: cat, phase: Streaming, generation: s.generation + 1,
+		stream: openuilang.NewStream(cat.parser), runtime: openuilang.NewRuntime(cat.parser),
 		tabs: make(map[string]string), pending: make(map[uint64]uint64),
 		configured: s.configured, allowed: s.configured,
 	}
@@ -211,7 +223,9 @@ func (s *Session) Finish(id uint64) bool {
 		return false
 	}
 	s.phase = Ready
-	s.apply(s.runtime.SetProgram(s.stream.End(), false))
+	p := s.stream.End()
+	s.mutations = p.Mutations()
+	s.apply(s.runtime.SetProgram(p, false))
 	s.apply(s.runtime.EndStream())
 	s.refresh()
 	return true
@@ -241,7 +255,7 @@ func (s *Session) Update(source string) bool {
 		return false
 	}
 	state, _ := s.runtime.Snapshot()
-	s.runtime = openuilang.NewRuntime(library())
+	s.runtime = openuilang.NewRuntime(s.cat.parser)
 	s.pending, s.tools, s.actionIssue = make(map[uint64]uint64), nil, nil
 	s.apply(s.runtime.Restore(state, nil))
 	return s.mount(source)
@@ -253,7 +267,9 @@ func (s *Session) mount(source string) bool {
 		return false
 	}
 	s.phase, s.source = Ready, source
-	s.apply(s.runtime.SetProgram(openuilang.Parse(source, library()), false))
+	p := openuilang.Parse(source, s.cat.parser)
+	s.mutations = p.Mutations()
+	s.apply(s.runtime.SetProgram(p, false))
 	s.apply(s.runtime.EndStream())
 	s.refresh()
 	return true
@@ -335,8 +351,8 @@ func safeURL(raw string) bool {
 // has finished, collects the diagnostics.
 func (s *Session) refresh() {
 	tree, _ := s.runtime.Tree()
-	p := newProjector(s.runtime)
-	s.root = p.project(tree, rootSlot, "", make(map[string]int), "", 0, 0)
+	p := newProjector(s.runtime, s.cat, s.mutations)
+	s.root = p.project(tree, s.cat.content, "", make(map[string]int), "", 0)
 	s.controls, s.fields = p.controls, p.fields
 	if s.phase != Ready {
 		// Problems mid-stream are about text still to come.
@@ -369,40 +385,77 @@ func (s *Session) refresh() {
 	s.issues = issues
 }
 
-// Edit changes the first field with this OpenUI statement ID.
+// Edit changes the first text, select or radio field with this OpenUI
+// statement ID.
 func (s *Session) Edit(statement, value string) bool {
-	e := s.root.statement(statement)
-	return e != nil && s.edit(e.Key, value)
+	e := s.root.find(statement)
+	return e != nil && s.edit(e.key, value)
+}
+
+// SetChecked checks or unchecks the item named item of the first
+// CheckBoxGroup or SwitchGroup with this OpenUI statement ID.
+func (s *Session) SetChecked(statement, item string, checked bool) bool {
+	e := s.root.find(statement)
+	return e != nil && s.check(e.key, item, checked)
 }
 
 // Press activates the first button with this statement ID. A handled press
 // can fail validation without emitting an event.
 func (s *Session) Press(statement string) bool {
-	e := s.root.statement(statement)
-	if e == nil || e.Kind != "Button" || !e.Action || s.phase != Ready {
+	e := s.root.find(statement)
+	if e == nil || s.phase != Ready {
 		return false
 	}
-	s.press(e.Key)
+	if c := s.controls[e.key]; c == nil || c.plan == nil {
+		return false
+	}
+	s.press(e.key)
 	return s.phase == Ready
 }
 
-// edit writes a field: its $variable when bound, else its form field. A
-// Select only takes one of its listed option values.
+// edit writes a text or choice field. A choice, such as a Select or a
+// RadioGroup, only takes one of its listed option values.
 func (s *Session) edit(key, value string) bool {
 	if (s.phase != Ready && s.phase != Streaming) || len(value) > maxSource || !utf8.ValidString(value) {
 		return false
 	}
 	c := s.controls[key]
-	if c == nil || c.plan != nil || (c.kind == "Select" && !slices.Contains(c.options, value)) {
+	if c == nil || c.plan != nil || c.toggles || (c.options != nil && !slices.Contains(c.options, value)) {
 		return false
 	}
-	if c.binding != "" {
-		s.apply(s.runtime.SetState(c.binding, openuilang.String(value)))
-	} else {
-		s.apply(s.runtime.SetField(c.form, strings.ToLower(c.kind), c.name, openuilang.String(value)))
-	}
+	s.store(c, openuilang.String(value))
 	s.refresh()
 	return true
+}
+
+// check writes one item of a toggle group. The group's value is a record of
+// every listed item, as upstream writes it, so the items shown checked by
+// default go with the one the user changed.
+func (s *Session) check(key, item string, on bool) bool {
+	if s.phase != Ready && s.phase != Streaming {
+		return false
+	}
+	c := s.controls[key]
+	if c == nil || !c.toggles || !slices.Contains(c.options, item) {
+		return false
+	}
+	// The projection built the record for this control alone; the runtime
+	// keeps the clone as it is.
+	record := c.value.(*openuilang.Map).Clone()
+	record.Set(item, openuilang.Bool(on))
+	s.store(c, record)
+	s.refresh()
+	return true
+}
+
+// store writes a field's value: its $variable when bound, else its form
+// field. The caller refreshes the projection.
+func (s *Session) store(c *control, v openuilang.Value) {
+	if c.binding != "" {
+		s.apply(s.runtime.SetState(c.binding, v))
+	} else {
+		s.apply(s.runtime.SetField(c.form, strings.ToLower(c.kind), c.name, v))
+	}
 }
 
 // press runs a button's action. A submit button checks its form first and,
@@ -413,6 +466,14 @@ func (s *Session) press(key string) {
 		return
 	}
 	s.actionIssue = nil
+	// What the user sees is what the action validates and sends: a default
+	// shown but never written, such as a RadioGroup's defaultValue, would
+	// otherwise fail a required rule and be missing from the form state.
+	for _, f := range s.fields {
+		if f.defaulted && f.form == c.form {
+			s.store(f, f.value)
+		}
+	}
 	if c.submit {
 		if invalid := s.runtime.Validate(c.form); len(invalid) > 0 {
 			s.focus = s.fieldKey(c.form, invalid[0])
@@ -484,7 +545,7 @@ func (s *Session) StoredMessage() string {
 	// the program, so a later edit of a default still applies.
 	state, _ := s.runtime.Snapshot()
 	attributes := openuilang.NewMap(1)
-	attributes.Set("library", openuilang.String(libraryID+"@"+libraryVersion))
+	attributes.Set("library", openuilang.String(libraryID+"@"+s.cat.version))
 	return openuilang.WriteMessage(openuilang.Message{
 		Content: s.source, Context: state,
 		Attributes: attributes, End: s.phase == Ready,
@@ -500,7 +561,7 @@ func (s *Session) LoadMessage(raw string) bool {
 	m := openuilang.ReadMessage(raw, false)
 	lib, _ := m.Attributes.Get("library")
 	version, _ := m.Attributes.Get("libraryVersion")
-	if (lib != nil && text(lib) != libraryID+"@"+libraryVersion) || (version != nil && text(version) != libraryVersion) {
+	if (lib != nil && text(lib) != libraryID+"@"+s.cat.version) || (version != nil && text(version) != s.cat.version) {
 		return s.fail("incompatible-library", "Stored response uses a different library or version")
 	}
 	if state, ok := m.Context.(*openuilang.Map); ok {

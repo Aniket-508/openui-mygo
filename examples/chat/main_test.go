@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Aniket-508/openui-mygo"
 	"github.com/Aniket-508/openui-mygo/examples"
 	"github.com/egoist/mygo/ui"
 )
@@ -71,5 +72,31 @@ func TestSwitchDuringStream(t *testing.T) {
 	tt.Advance(3 * time.Second)
 	if !tt.HasText("Total: $48") || tt.HasText("Passes selected: 3") {
 		t.Fatalf("replaying the same response retained state or events: %q", tt.Texts())
+	}
+}
+
+func TestShowcase(t *testing.T) {
+	a := newChat()
+	tt := ui.NewTester(a.view, width, height)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	click("Message")
+	tt.Type("Put together the launch brief")
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(time.Duration(strings.Count(examples.Showcase, "\n")+1) * lineDelay)
+	if a.session.Phase() != openui.Ready {
+		t.Fatalf("showcase still streaming after every line arrived: phase %v", a.session.Phase())
+	}
+	if issues := a.session.Diagnostics(); len(issues) != 0 {
+		t.Fatalf("showcase should render cleanly, got %+v", issues)
+	}
+	click("Draft the announcement")
+	if !tt.HasText("Received locally: Draft the announcement") {
+		t.Fatalf("follow-up did not reach the host: %q", tt.Texts())
 	}
 }

@@ -21,12 +21,14 @@ func (a *chat) view(c *ui.Context) {
 	if a.rest != "" && c.Shortcut(0, ui.KeyEscape) {
 		a.stop()
 	}
+	// The frame that takes the last line still follows it into view.
+	streaming := a.rest != ""
 	a.stream(c)
 	c.SetTheme(light)
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
 		ui.Column(c).WidthPercent(54).Background(ui.Hex("#f5f6fb")).Children(func() {
 			a.header(c)
-			a.transcript(c)
+			a.transcript(c, streaming)
 			a.composer(c)
 		})
 		a.inspector(c)
@@ -66,9 +68,9 @@ func (a *chat) header(c *ui.Context) {
 	})
 }
 
-func (a *chat) transcript(c *ui.Context) {
+func (a *chat) transcript(c *ui.Context, streaming bool) {
 	// Follow the growing reply until the reader scrolls away.
-	if a.rest != "" && a.transcriptScroll.Y >= a.transcriptScroll.MaxY {
+	if streaming && a.transcriptScroll.Y >= a.transcriptScroll.MaxY {
 		a.transcriptScroll.Y = math.MaxFloat32
 	}
 	ui.Scroll(c.Key(a.id)).TrackScroll(&a.transcriptScroll).Grow(1).Padding(20, 28).Gap(14).Children(func() {
@@ -107,7 +109,7 @@ func (a *chat) composer(c *ui.Context) {
 		box := ui.Row(c).Background(white).Radius(16).Gap(8).Padding(8).Border(1, ui.Hex("#d6d8e9"))
 		box.Children(func() {
 			input := ui.TextInputBase(c, &a.draft).Label("Message").Grow(1).Height(40).PaddingX(10).
-				FontSize(15).TextColor(ink).Placeholder("Ask about orders, sign up or tickets...").
+				FontSize(15).TextColor(ink).Placeholder("Ask about orders, sign up, tickets or the launch...").
 				PlaceholderColor(muted).OnSubmit(a.send)
 			if input.Focused() {
 				box.BorderColor(violet)
@@ -124,7 +126,7 @@ func (a *chat) composer(c *ui.Context) {
 			}
 		})
 		if a.hint {
-			ui.Text(c, "Try one of the three local topics: orders, sign up or tickets.").
+			ui.Text(c, "Try one of the four local topics: orders, sign up, tickets or the launch brief.").
 				Role(ui.RoleStatus).FontSize(13).TextColor(violet)
 		} else {
 			ui.Text(c, "Local demo   /   Each prompt replays a sample response.").FontSize(13).TextColor(muted)

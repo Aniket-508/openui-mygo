@@ -28,6 +28,7 @@ var samples = []sample{
 	{"Orders", "Show me this week's orders by region.", examples.Insights, []string{"order", "sales", "region"}},
 	{"Sign up", "Make a sign-up form for the waitlist.", examples.Signup, []string{"sign", "form", "waitlist"}},
 	{"Tickets", "Help me price tickets for demo night.", examples.Tickets, []string{"ticket", "pass", "guest"}},
+	{"Showcase", "Put together the launch brief.", examples.Showcase, []string{"launch", "brief", "showcase"}},
 }
 
 type chat struct {

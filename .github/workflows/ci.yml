@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Module is tidy
+        run: go mod tidy -diff
+      # Also checks gofumpt and goimports formatting (.golangci.yml).
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+      - name: Vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # MyGo loads its libraries with purego, without cgo. On Linux it draws
+      # text with Pango and Cairo, which it opens at run time: without them
+      # text doesn't render, and the tester can't find anything by its text.
+      # macOS (Core Text) and Windows (DirectWrite) ship their text engines.
+      # Nothing opens a window, so no display server is needed.
+      - name: Install Pango and a font
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpangocairo-1.0-0 fonts-dejavu-core
+      - name: Vet
+        run: go vet ./...
+      - name: Build the library and every example
+        run: go build ./...
+      # The renderer and the chat example run through MyGo's headless
+      # ui.Tester, which renders in memory on every desktop OS.
+      - name: Test
+        run: go test -race -count=1 ./...
+
+  consumer:
+    name: Independent consumer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: openui-mygo
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: openui-mygo/go.mod
+          cache-dependency-path: openui-mygo/go.sum
+      # As in the test job: the program renders text through Pango.
+      - name: Install Pango and a font
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpangocairo-1.0-0 fonts-dejavu-core
+      - name: Stream a program into a session from another module
+        run: |
+          mkdir app && cd app
+          go mod init example.com/app
+          go mod edit -replace github.com/Aniket-508/openui-mygo=../openui-mygo
+          cat > main.go <<'EOF'
+          // Streams a program into a Session in chunks, renders it without a
+          // window and clicks its button, as an app embedding the module does.
+          package main
+
+          import (
+          	"fmt"
+          	"os"
+
+          	openui "github.com/Aniket-508/openui-mygo"
+          	"github.com/egoist/mygo/ui"
+          )
+
+          func main() {
+          	s := openui.NewSession()
+          	tt := ui.NewTester(s.Render, 400, 300)
+          	id := s.Begin()
+          	for _, chunk := range []string{
+          		"root = Stack([title, next])\ntitle = TextContent(\"Hello from ",
+          		"a consumer\")\nnext = Button(\"Continue\", @ToAssistant(\"Go on\"))\n",
+          	} {
+          		s.Push(id, chunk)
+          		tt.Frame()
+          	}
+          	s.Finish(id)
+          	tt.Frame()
+          	if d := s.Diagnostics(); len(d) != 0 || !tt.HasText("Hello from a consumer") {
+          		fail("render: %q, %+v", tt.Texts(), d)
+          	}
+          	if err := tt.Click("Continue"); err != nil {
+          		fail("click: %v", err)
+          	}
+          	if e := s.DrainEvents(); len(e) != 1 || e[0].HumanFriendlyMessage != "Go on" {
+          		fail("events: %+v", e)
+          	}
+          	fmt.Println("ok")
+          }
+
+          func fail(format string, args ...any) {
+          	fmt.Fprintf(os.Stderr, format+"\n", args...)
+          	os.Exit(1)
+          }
+          EOF
+          go mod tidy
+          go run .

@@ -123,3 +123,16 @@ func TestInstancesAndRepeatedReferences(t *testing.T) {
 		t.Fatal(tt.AccessAll())
 	}
 }
+
+func TestStackedBarsSkipMissingValues(t *testing.T) {
+	_, tt := render(t, `root = Stack([chart])
+chart = HorizontalBarChart(["A", "B"], [Series("x", [1, null]), Series("y", [-2, 3])], "stacked")`)
+	for _, label := range []string{"x, A: 1", "y, A: -2", "y, B: 3"} {
+		if _, ok := tt.Access(label); !ok {
+			t.Fatalf("missing bar %q: %+v", label, tt.AccessAll())
+		}
+	}
+	if _, ok := tt.Access("x, B: NaN"); ok {
+		t.Fatal("a missing value drew a bar")
+	}
+}

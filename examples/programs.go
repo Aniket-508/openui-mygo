@@ -13,6 +13,13 @@ var Insights string
 //go:embed signup.oui
 var Signup string
 
+// Showcase is a launch brief that uses nearly every component family:
+// charts, tabs, an accordion, a table of tags, lists, a feedback form and
+// follow-up suggestions.
+//
+//go:embed showcase.oui
+var Showcase string
+
 // Tickets prices event passes from a $guests count the buttons change.
 //
 //go:embed tickets.oui
