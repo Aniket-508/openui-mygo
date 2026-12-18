@@ -3,7 +3,7 @@ module github.com/Aniket-508/openui-mygo // v0.1.0
 go 1.27.3
 
 require (
-	github.com/Aniket-508/openui-go v0.2.0
+	github.com/Aniket-508/openui-go v0.3.0
 	github.com/egoist/mygo v0.11.1
 )
 
