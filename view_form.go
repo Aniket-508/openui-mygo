@@ -2,6 +2,7 @@ package openui
 
 import (
 	"slices"
+	"time"
 
 	openuilang "github.com/Aniket-508/openui-go/openui-lang"
 	"github.com/egoist/mygo/ui"
@@ -109,7 +110,7 @@ func (p *projector) validates(a openuilang.Action) bool {
 func renderForm(c *ui.Context, p Props) {
 	s := p.s
 	name := p.String("name")
-	ui.Column(c.Key(p.Key())).Role(ui.RoleForm).Label(name).Gap(c.Theme().Space(4)).FillWidth().Children(func() {
+	p.place(ui.Column(c.Key(p.Key()))).Role(ui.RoleForm).Label(name).Gap(c.Theme().Space(4)).FillWidth().Children(func() {
 		submitted := false
 		for _, field := range p.e.slot("fields") {
 			submitted = s.labelled(c, p.child(field)) || submitted
@@ -140,9 +141,9 @@ func (s *Session) labelled(c *ui.Context, p Props) bool {
 	}
 	input := p.child(inputs[0])
 	var control ui.Element
-	ui.Field(c.Key(p.Key()), p.String("label"), func() {
+	p.place(ui.Field(c.Key(p.Key()), p.String("label"), func() {
 		control = s.control(c, input)
-	}).FillWidth().Description(p.String("hint")).Error(s.controls[input.Key()].err)
+	})).FillWidth().Description(p.String("hint")).Error(s.controls[input.Key()].err)
 	return input.e.kind == "Input" && control.Submitted()
 }
 
@@ -158,8 +159,13 @@ func renderField(c *ui.Context, p Props) {
 	})
 }
 
-// control draws a field and writes what the user changed.
+// control draws a field, which is the box of its component, and writes
+// what the user changed.
 func (s *Session) control(c *ui.Context, p Props) ui.Element {
+	return p.place(s.field(c, p))
+}
+
+func (s *Session) field(c *ui.Context, p Props) ui.Element {
 	f := s.controls[p.Key()]
 	focus := s.focus == p.Key()
 	if focus {
@@ -174,6 +180,7 @@ func (s *Session) control(c *ui.Context, p Props) ui.Element {
 	}
 	// MyGo applies input to this local binding. A change may replace the
 	// session's tree, so never hand a widget a pointer into that tree.
+	t := c.Theme()
 	current := text(f.value)
 	value := current
 	var control ui.Element
@@ -188,9 +195,11 @@ func (s *Session) control(c *ui.Context, p Props) ui.Element {
 			rows = int(min(max(n, 1), 24))
 		}
 		control = ui.TextArea(c.Key(p.Key()), &value).Placeholder(p.String("placeholder")).ReadOnly(!active).
-			FillWidth().MinHeight(0).Lines(rows, rows)
+			FillWidth().MinHeight(0).Lines(rows, rows).Padding(t.Space(2), t.Space(3)).Shadow(0, 1, 2, 0, shade(t, .05))
 	default:
-		control = ui.TextInput(c.Key(p.Key()), &value).Placeholder(p.String("placeholder")).ReadOnly(!active).FillWidth()
+		// shadcn's Input: 36 DIPs tall, its text 12 DIPs in.
+		control = ui.TextInput(c.Key(p.Key()), &value).Placeholder(p.String("placeholder")).ReadOnly(!active).
+			FillWidth().Height(t.Space(9)).Padding(0, t.Space(3)).Shadow(0, 1, 2, 0, shade(t, .05))
 		switch p.String("type") {
 		case "email":
 			control.Keyboard(ui.KeyboardEmail).Autofill(ui.AutofillEmail).Capitalize(ui.CapitalizeNone).Autocorrect(false)
@@ -224,7 +233,7 @@ func (s *Session) radios(c *ui.Context, p Props, f *control, active, focus bool)
 		for i, item := range p.e.slot("items") {
 			option := p.child(item)
 			ui.Column(c.Key(option.Key())).Gap(t.Space(0.5)).Children(func() {
-				radio := ui.Radio(c, &value, option.String("value"), option.String("label")).Disabled(!active)
+				radio := option.place(ui.Radio(c, &value, option.String("value"), option.String("label"))).Disabled(!active)
 				describe(c, radio, option.String("description"))
 				if i == 0 || option.String("value") == current {
 					target = radio
@@ -276,7 +285,7 @@ func (s *Session) toggles(c *ui.Context, p Props, f *control, active, focus bool
 					describe(c, toggle, option.String("description"))
 				})
 			}
-			toggle.Disabled(!active)
+			option.place(toggle).Disabled(!active)
 			if focus && i == 0 {
 				toggle.Focus()
 			}
@@ -295,7 +304,7 @@ func switchItem(c *ui.Context, key string, on *bool, label, description string) 
 	t := c.Theme()
 	var toggle ui.Element
 	ui.Row(c.Key(key)).Gap(t.Space(3)).AlignItems(ui.Start).FillWidth().Children(func() {
-		toggle = ui.Switch(c, on).Shrink(0)
+		toggle = switchControl(c, on)
 		ui.Column(c).Gap(t.Space(0.5)).Grow(1).MinWidth(0).Children(func() {
 			toggle.LabelledBy(ui.Text(c, label).FontWeight(500))
 			if description != "" {
@@ -304,6 +313,37 @@ func switchItem(c *ui.Context, key string, on *bool, label, description string) 
 		})
 	})
 	return toggle
+}
+
+// switchControl draws shadcn's Switch: a pill 32 by 18 DIPs, the primary
+// colour when on and the border's when off, under a thumb of the page's
+// colour, or in the dark the text's when off and the primary text's when
+// on. MyGo's own Switch keeps a white thumb, which a light primary colour
+// would hide.
+func switchControl(c *ui.Context, on *bool) ui.Element {
+	t := c.Theme()
+	h := t.Space(4.5)
+	sw := ui.SwitchBase(c, on).Size(t.Space(8), h).Radius(h / 2).Shrink(0).MarginTop(t.Space(.25))
+	target := float32(0)
+	if *on {
+		target = 1
+	}
+	pos := sw.Animate("thumb", target, 140*time.Millisecond)
+	sw.Background(t.Border.Mix(t.Accent, pos))
+	thumbOff, thumbOn := t.Background, t.Background
+	if t.Dark {
+		thumbOff, thumbOn = t.Text, t.AccentText
+	}
+	thumb := thumbOff.Mix(thumbOn, pos)
+	at := pos
+	if c.Direction() == ui.RightToLeft {
+		at = 1 - pos
+	}
+	sw.Draw(func(p *ui.Painter, r ui.Rect) {
+		d := r.H - 2
+		p.Fill(ui.Rect{X: r.X + 1 + at*(r.W-r.H), Y: r.Y + 1, W: d, H: d}, thumb, d/2)
+	})
+	return sw
 }
 
 // describe draws an item's description below its label, lined up with the
@@ -319,12 +359,16 @@ func describe(c *ui.Context, control ui.Element, description string) {
 
 // renderSelect binds the option value rather than its display label. Labels
 // can be duplicated, localized or changed independently of the bound value.
+// It looks as shadcn's Select: an outlined trigger with a chevron, and a
+// menu whose highlighted row takes the muted fill and whose chosen row
+// shows a check.
 func renderSelect(c *ui.Context, p Props, invalid bool, value *string, active bool) ui.Element {
 	t := c.Theme()
 	sel := ui.SelectBase(c.Key(p.Key()), value)
 	b := sel.Trigger.FillWidth().Justify(ui.SpaceBetween).Gap(t.Space(2)).Radius(t.Radius).
-		Padding(t.Space(1.5), t.Space(2.5)).Disabled(!active)
+		Disabled(!active).Shadow(0, 1, 2, 0, shade(t, .05))
 	sizeControl(t, b, p.String("size"))
+	b.PaddingX(t.Space(3))
 	if !active {
 		sel.SetOpen(false)
 	}
@@ -358,36 +402,51 @@ func renderSelect(c *ui.Context, p Props, invalid bool, value *string, active bo
 		})
 	})
 	sel.Popup(func(panel ui.Element) {
-		panel.MarginTop(t.Space(1)).Padding(t.Space(1)).Radius(t.Radius+2).Background(t.Background).
-			Border(1, t.Border).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, .18))
+		panel.MarginTop(t.Space(1)).Padding(t.Space(1)).Radius(t.Radius).Background(t.Background).
+			Border(1, t.Border).Shadow(0, 4, 6, 0, shade(t, .07))
 		ui.Scroll(c).Shrink(1).Children(func() {
 			for _, item := range items {
 				option := p.child(item)
 				c.Key(option.Key())
-				row := sel.Item(option.String("value")).Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius)
+				row := option.place(sel.Item(option.String("value"))).Justify(ui.SpaceBetween).Gap(t.Space(2)).
+					Padding(t.Space(1.5), t.Space(2)).Radius(t.Radius - 2).TextColor(t.Text)
 				if row.Highlighted() {
-					row.Background(t.Accent).TextColor(t.AccentText)
-				} else if option.String("value") == *value {
-					row.Background(t.Surface)
+					row.Background(muted(t))
 				}
-				row.Children(func() { ui.Text(c, option.String("label")).SingleLine() })
+				row.Children(func() {
+					ui.Text(c, option.String("label")).SingleLine().Shrink(1)
+					if option.String("value") == *value {
+						check(c, t.Text)
+					}
+				})
 			}
 		})
 	})
 	return b
 }
 
+// check draws the tick that marks the chosen option.
+func check(c *ui.Context, color ui.Color) {
+	t := c.Theme()
+	ui.Box(c).Size(t.Space(3.5), t.Space(3.5)).Shrink(0).Draw(func(painter *ui.Painter, r ui.Rect) {
+		var tick ui.Path
+		tick.MoveTo(r.X+r.W*.18, r.Y+r.H*.52).LineTo(r.X+r.W*.4, r.Y+r.H*.74).LineTo(r.X+r.W*.84, r.Y+r.H*.28)
+		painter.StrokePath(&tick, 1.75, color)
+	})
+}
+
 func renderButtons(c *ui.Context, p Props) {
-	group := ui.Column(c.Key(p.Key())).Gap(c.Theme().Space(2)).FillWidth()
+	group := p.place(ui.Column(c.Key(p.Key()))).Gap(c.Theme().Space(2)).FillWidth()
 	if p.String("direction") != "column" {
 		group.Row().Wrap()
 	}
 	group.Children(func() { p.Children("buttons") })
 }
 
-// renderButton draws a primary button solid in the accent color, a
-// secondary one outlined, a tertiary one bare, and a destructive one solid
-// in the danger color. A button without an action is disabled.
+// renderButton draws shadcn's buttons: a primary one solid in the accent
+// color, a secondary one outlined, a tertiary one bare (ghost), and a
+// destructive one solid in the danger color. A button without an action is
+// disabled.
 func renderButton(c *ui.Context, p Props) {
 	s := p.s
 	t := c.Theme()
@@ -398,7 +457,7 @@ func renderButton(c *ui.Context, p Props) {
 	var button ui.Element
 	switch {
 	case p.String("type") == "destructive":
-		button = ui.PrimaryButton(c.Key(p.Key()), label).Background(t.Danger).TextColor(t.AccentText)
+		button = ui.PrimaryButton(c.Key(p.Key()), label).Background(t.Danger).TextColor(onDanger(t))
 	case variant == "secondary":
 		button = ui.Button(c.Key(p.Key()), label)
 	case variant == "tertiary":
@@ -406,13 +465,16 @@ func renderButton(c *ui.Context, p Props) {
 		if enabled && button.Hovered() {
 			button.Background(t.SurfaceHover)
 		} else {
-			button.Background(ui.RGBA(0, 0, 0, 0))
+			button.Background(ui.Transparent)
 		}
-		button.Border(0, t.Border).Shadow(0, 0, 0, 0, ui.RGBA(0, 0, 0, 0))
+		button.Border(0, t.Border)
 	default:
 		button = ui.PrimaryButton(c.Key(p.Key()), label)
 	}
-	button.Disabled(!enabled).MaxWidthPercent(100)
+	p.place(button).Disabled(!enabled).MaxWidthPercent(100).FontWeight(500)
+	if variant != "tertiary" {
+		button.Shadow(0, 1, 2, 0, shade(t, .05))
+	}
 	sizeControl(t, button, p.String("size"))
 	if enabled && button.Clicked() {
 		s.press(p.Key())
@@ -420,13 +482,18 @@ func renderButton(c *ui.Context, p Props) {
 	}
 }
 
+// sizeControl sizes a button or a select trigger as shadcn's: 36 DIPs tall
+// (h-9), 24 extra-small, 32 small and 40 large, the text centred inside.
 func sizeControl(t *ui.Theme, control ui.Element, size string) {
+	height, padX := t.Space(9), t.Space(4)
 	switch size {
 	case "extra-small":
-		control.FontSize(t.FontSize*.8).Padding(t.Space(.5), t.Space(2))
+		height, padX = t.Space(6), t.Space(2)
+		control.FontSize(t.FontSize * .85)
 	case "small":
-		control.FontSize(t.FontSize*.875).Padding(t.Space(1), t.Space(2.5))
+		height, padX = t.Space(8), t.Space(3)
 	case "large":
-		control.FontSize(t.FontSize*1.125).Padding(t.Space(2.5), t.Space(4))
+		height, padX = t.Space(10), t.Space(6)
 	}
+	control.Height(height).Padding(0, padX)
 }

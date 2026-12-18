@@ -33,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	openuilang "github.com/Aniket-508/openui-go/openui-lang"
+	"github.com/egoist/mygo/ui"
 )
 
 // Phase describes one response's lifetime. Only Ready can emit actions.
@@ -129,6 +130,8 @@ type Session struct {
 	pending map[uint64]uint64
 	// configured applies to the next response; allowed to this one.
 	configured, allowed tools
+	// boxes are where the last Render drew each component, by widget key.
+	boxes map[string]ui.Rect
 }
 
 // Phase reports where the current response is in its lifetime.

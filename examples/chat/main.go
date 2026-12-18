@@ -1,8 +1,14 @@
 // Command chat replays one local OpenUI response at a time, without a model.
+//
+// With -script it plays an input script through MyGo's headless tester
+// instead of opening a window, recording the demo's video, preview and
+// screenshots; with -logo it renders the project's logos. See the README's
+// "Contributing and recording the demo".
 package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -14,21 +20,25 @@ import (
 )
 
 const (
-	width     = 1220
-	height    = 840
+	width     = 1200
+	height    = 800
 	lineDelay = 150 * time.Millisecond
 )
 
 type sample struct {
 	name, prompt, source string
-	keywords             []string
+	// key names the sample's header segment for input scripts.
+	key      string
+	keywords []string
+	// binding is the $variable the inspector follows live, if any.
+	binding string
 }
 
 var samples = []sample{
-	{"Orders", "Show me this week's orders by region.", examples.Insights, []string{"order", "sales", "region"}},
-	{"Sign up", "Make a sign-up form for the waitlist.", examples.Signup, []string{"sign", "form", "waitlist"}},
-	{"Tickets", "Help me price tickets for demo night.", examples.Tickets, []string{"ticket", "pass", "guest"}},
-	{"Showcase", "Put together the launch brief.", examples.Showcase, []string{"launch", "brief", "showcase"}},
+	{"Orders", "Show me this week's orders by region.", examples.Insights, "segment-orders", []string{"order", "sales", "region"}, "$region"},
+	{"Sign up", "Make a sign-up form for the waitlist.", examples.Signup, "segment-signup", []string{"sign", "form", "waitlist"}, ""},
+	{"Tickets", "Help me price tickets for demo night.", examples.Tickets, "segment-tickets", []string{"ticket", "pass", "guest"}, "$guests"},
+	{"Showcase", "Put together the launch brief.", examples.Showcase, "segment-showcase", []string{"launch", "brief", "showcase"}, ""},
 }
 
 type chat struct {
@@ -37,16 +47,27 @@ type chat struct {
 	question, draft string
 	hint            bool
 	lastEvent       *openui.Event
+	// dark forces the dark appearance on the chat panel, which otherwise
+	// follows the system's.
+	dark  bool
+	light *ui.Theme
+	night *ui.Theme
 
 	id                       uint64
 	next                     time.Time
 	rest                     string
 	code                     [][]ui.Span
 	scroll, transcriptScroll ui.ScrollState
+	// boxes are where the keyed widgets of the chrome were in the last
+	// frame, which input scripts tap by key.
+	boxes map[string]ui.Rect
 }
 
 func newChat() *chat {
-	a := &chat{session: openui.NewSession()}
+	a := &chat{
+		session: openui.NewSession(), boxes: make(map[string]ui.Rect),
+		light: openui.Theme(false), night: openui.Theme(true),
+	}
 	a.open(&samples[0], samples[0].prompt)
 	return a
 }
@@ -113,29 +134,63 @@ func (a *chat) stop() {
 	}
 }
 
-func main() {
-	snap := flag.String("snap", "", "write a PNG of the completed Orders response instead of opening a window")
-	demo := flag.String("demo", "", "record the walkthrough, preview and screenshots in this directory (requires FFmpeg)")
-	flag.Parse()
-	a := newChat()
-	if *demo != "" {
-		if err := a.record(*demo); err != nil {
-			log.Fatal(err)
-		}
-		return
+// snaps collects -snap values, which may repeat.
+type snaps []snap
+
+func (s *snaps) String() string { return fmt.Sprint(*s) }
+
+func (s *snaps) Set(value string) error {
+	shot, err := parseSnap(value)
+	if err == nil {
+		*s = append(*s, shot)
 	}
-	if *snap != "" {
-		tt := ui.NewTester(a.view, width, height)
-		tt.Advance(time.Duration(strings.Count(a.selected.source, "\n")+1) * lineDelay)
-		tt.SetScale(1.5)
-		if err := writePNG(*snap, tt.Image()); err != nil {
+	return err
+}
+
+func main() {
+	var o options
+	var shots snaps
+	dark := flag.Bool("dark", false, "draw the chat panel dark, whatever the system's appearance")
+	flag.StringVar(&o.script, "script", "", "play this input script headlessly instead of opening a window")
+	flag.Var(&o.size, "size", "window size in DIPs, as `WxH`, for -script and -snap")
+	flag.Float64Var(&o.scale, "scale", 1.5, "pixels per DIP of the recorded frames")
+	flag.IntVar(&o.fps, "fps", 24, "frames per second of the recording")
+	flag.Float64Var(&o.duration, "duration", 0, "seconds to record; 0 is a second past the script's last step")
+	flag.BoolVar(&o.pointer, "pointer", false, "draw the pointer in the video")
+	flag.StringVar(&o.video, "video", "", "write the recording to this MP4 (requires FFmpeg with libx264)")
+	flag.StringVar(&o.gif, "gif", "", "write the recording's start as a looping GIF to this path (requires FFmpeg)")
+	flag.Float64Var(&o.gifSeconds, "gif-seconds", 7.6, "seconds of the recording the -gif shows")
+	flag.Var(&shots, "snap", "write a PNG: path=seconds during -script, or path alone for the completed Orders response")
+	logo := flag.String("logo", "", "render logo-light.png and logo-dark.png into this directory")
+	flag.Parse()
+	if o.size == (size{}) {
+		o.size = size{width, height}
+	}
+	o.snaps = shots
+	headless := *logo != "" || o.script != "" || len(o.snaps) > 0
+	if *logo != "" {
+		if err := writeLogos(*logo); err != nil {
 			log.Fatal(err)
 		}
+	}
+	a := newChat()
+	a.dark = *dark
+	switch {
+	case o.script != "":
+		if err := a.record(o); err != nil {
+			log.Fatal(err)
+		}
+	case len(o.snaps) > 0:
+		if err := a.still(o); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if headless {
 		return
 	}
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
-			Title: "OpenUI / MyGo", Content: ui.View(a.view),
+			Title: "OpenUI for MyGo", Content: ui.View(a.view),
 			Width: width, Height: height, MinWidth: 960, MinHeight: 540,
 			UseContentSize: true,
 		})

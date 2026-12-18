@@ -21,25 +21,26 @@ var layoutViews = map[string]renderer{
 }
 
 func renderStack(c *ui.Context, p Props) {
-	flex(c, p, ui.Column(c.Key(p.Key())).MinWidth(0).Shrink(1))
+	flex(c, p, p.place(ui.Column(c.Key(p.Key())).MinWidth(0).Shrink(1)))
 }
 
 // renderCard frames a flex layout as its variant says.
 func renderCard(c *ui.Context, p Props) {
-	box := ui.Column(c.Key(p.Key())).MinWidth(0).Shrink(1)
+	box := p.place(ui.Column(c.Key(p.Key())).MinWidth(0).Shrink(1))
 	flex(c, p, surface(c.Theme(), box, p.String("variant")))
 }
 
-// surface frames box as a Card variant: card is raised on the page, sunk is
-// recessed into it, clear has no frame. Card, MarkDownRenderer and
+// surface frames box as a Card variant: card is raised on the page, as
+// shadcn's Card with its hairline border and shadow-sm, sunk is recessed
+// into it on the muted fill, clear has no frame. Card, MarkDownRenderer and
 // SwitchGroup share it, as upstream's variants look alike.
 func surface(t *ui.Theme, box ui.Element, variant string) ui.Element {
 	switch variant {
 	case "card":
-		box.Padding(t.Space(5)).Radius(t.Radius*2).Background(t.Background).Border(1, t.Border).
-			Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, .06))
+		box.Padding(t.Space(5)).Radius(radiusXL(t)).Background(t.Background).Border(1, t.Border).
+			Shadow(0, 1, 3, 0, shade(t, .06))
 	case "sunk":
-		box.Padding(t.Space(4)).Radius(t.Radius * 2).Background(t.Surface)
+		box.Padding(t.Space(4)).Radius(radiusXL(t)).Background(muted(t).Alpha(.5))
 	}
 	return box
 }
@@ -108,15 +109,38 @@ func renderTabs(c *ui.Context, p Props) {
 			index = i
 		}
 	}
-	ui.Column(c.Key(p.Key())).Gap(c.Theme().Space(3)).FillWidth().Children(func() {
-		ui.ScrollHorizontal(c).Children(func() {
-			ui.Tabs(c, &index, labels...)
-		})
+	t := c.Theme()
+	p.place(ui.Column(c.Key(p.Key()))).Gap(t.Space(3)).FillWidth().Children(func() {
+		ui.ScrollHorizontal(c).Children(func() { tabList(c, s, &index, labels, tabs) })
 		page := p.child(tabs[index])
 		if value := page.String("value"); !found || selected != value {
 			s.tabs[p.Key()] = value
 		}
 		s.render(c, tabs[index])
+	})
+}
+
+// tabList draws shadcn's TabsList: the tabs on a muted track 36 DIPs tall,
+// the chosen one raised on the page's colour. Each tab is the box of its
+// TabItem.
+func tabList(c *ui.Context, s *Session, index *int, labels []string, items []*element) {
+	t := c.Theme()
+	inset := t.Space(.75)
+	tabs := ui.TabsBase(c, index, len(labels))
+	tabs.List.AlignSelf(ui.Start).Height(t.Space(9)).Padding(inset).Radius(radiusLG(t)).Background(muted(t)).Children(func() {
+		for i, label := range labels {
+			tab := s.place(items[i].key, tabs.Tab(i).FillHeight().Padding(0, t.Space(3)).Radius(t.Radius-2).
+				AlignItems(ui.Center).Justify(ui.Center))
+			ink := t.TextMuted
+			switch {
+			case i == *index:
+				tab.Background(t.Background).Shadow(0, 1, 2, 0, shade(t, .05))
+				ink = t.Text
+			case tab.Hovered():
+				ink = t.Text
+			}
+			tab.Children(func() { ui.Text(c, label).NoWrap().FontWeight(500).TextColor(ink) })
+		}
 	})
 }
 
@@ -144,13 +168,13 @@ func renderAccordion(c *ui.Context, p Props) {
 	case found:
 		open = max(0, slices.IndexFunc(items, func(item *element) bool { return p.child(item).String("value") == chosen }))
 	}
-	ui.Accordion(c.Key(p.Key()), func() {
+	p.place(ui.Accordion(c.Key(p.Key()), func() {
 		for i, item := range items {
 			section := p.child(item)
 			expanded := i == open
-			toggled := ui.AccordionItem(c.Key(item.key), section.String("trigger"), &expanded, func() {
+			toggled := section.place(ui.AccordionItem(c.Key(item.key), section.String("trigger"), &expanded, func() {
 				ui.Column(c).Gap(c.Theme().Space(3)).FillWidth().Children(func() { section.Children("content") })
-			}).Changed()
+			})).Changed()
 			if toggled {
 				s.tabs[p.Key()] = ""
 				if expanded {
@@ -159,7 +183,7 @@ func renderAccordion(c *ui.Context, p Props) {
 				c.Invalidate()
 			}
 		}
-	}).FillWidth()
+	})).FillWidth()
 }
 
 // renderSteps numbers the steps down a line that joins their markers, as
@@ -171,15 +195,15 @@ func renderSteps(c *ui.Context, p Props) {
 	}
 	t := c.Theme()
 	marker := t.Space(6)
-	ui.Column(c.Key(p.Key())).FillWidth().Role(ui.RoleList).Children(func() {
+	p.place(ui.Column(c.Key(p.Key()))).FillWidth().Role(ui.RoleList).Children(func() {
 		for i, item := range items {
 			step := p.child(item)
 			last := i == len(items)-1
-			ui.Row(c.Key(item.key)).Gap(t.Space(3)).FillWidth().AlignItems(ui.Stretch).Role(ui.RoleListItem).Children(func() {
+			step.place(ui.Row(c.Key(item.key))).Gap(t.Space(3)).FillWidth().AlignItems(ui.Stretch).Role(ui.RoleListItem).Children(func() {
 				ui.Column(c).AlignItems(ui.Center).Shrink(0).AccessHidden(true).Children(func() {
-					ui.Box(c).Size(marker, marker).Radius(marker/2).Background(t.Background).Border(1, t.Border).
+					ui.Box(c).Size(marker, marker).Radius(marker / 2).Background(muted(t)).
 						AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Text(c, strconv.Itoa(i+1)).FontSize(t.FontSize * .8).FontWeight(500).TextColor(t.TextMuted)
+						ui.Text(c, strconv.Itoa(i+1)).FontSize(t.FontSize * .85).FontWeight(500).TextColor(t.Text)
 					})
 					if !last {
 						ui.Box(c).Width(1).Grow(1).MinHeight(t.Space(2)).Background(t.Border)
@@ -203,7 +227,7 @@ func renderSteps(c *ui.Context, p Props) {
 // technology unless decorative, which hides it.
 func renderSeparator(c *ui.Context, p Props) {
 	t := c.Theme()
-	line := ui.Box(c.Key(p.Key())).Background(t.Border).Shrink(0).AlignSelf(ui.Stretch)
+	line := p.place(ui.Box(c.Key(p.Key()))).Background(t.Border).Shrink(0).AlignSelf(ui.Stretch)
 	orientation := ui.Horizontal
 	if p.String("orientation") == "vertical" {
 		orientation = ui.Vertical

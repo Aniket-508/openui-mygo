@@ -70,15 +70,18 @@ func notString(v openuilang.Value) bool {
 	return !ok
 }
 
-// palette gives each series or slice a color: the accent first, then hues
-// a golden angle apart, so that neighbors never look alike.
+// paletteSteps are how far each series' grey lies from the text colour
+// toward the page, strongest first and alternating dark and light, so
+// that neighbors stay apart.
+var paletteSteps = [...]float32{0, .6, .3, .8, .15}
+
+// palette gives each series or slice a grey, as shadcn's neutral charts:
+// the text colour mixed toward the page in Oklab, so that a chart stays
+// monochrome and reads in any theme.
 func palette(t *ui.Theme, n int) []ui.Color {
 	colors := make([]ui.Color, n)
-	if n > 0 {
-		colors[0] = t.Accent
-	}
-	for i := 1; i < n; i++ {
-		colors[i] = ui.Oklch(.66, .16, 45+137.5*float32(i-1))
+	for i := range colors {
+		colors[i] = t.Text.MixOklab(t.Background, paletteSteps[i%len(paletteSteps)])
 	}
 	return colors
 }
@@ -125,12 +128,12 @@ func renderCartesian(c *ui.Context, p Props) {
 	}
 	height = min(800, max(80, height))
 	colors := palette(t, len(d.names))
-	ui.Column(c.Key(p.Key())).FillWidth().Gap(t.Space(2)).Children(func() {
+	p.place(ui.Column(c.Key(p.Key()))).FillWidth().Gap(t.Space(2)).Children(func() {
 		ui.Row(c).Wrap().Gap(t.Space(3)).Children(func() {
 			for i, name := range d.names {
-				ui.Row(c).Gap(t.Space(1.5)).Children(func() {
+				ui.Row(c).Gap(t.Space(1.5)).AlignItems(ui.Center).Children(func() {
 					swatch(c, colors[i])
-					ui.Text(c, name).FontWeight(500)
+					ui.Text(c, name).FontSize(t.FontSize * .875).TextColor(t.TextMuted)
 				})
 			}
 		})
@@ -146,7 +149,7 @@ func renderCartesian(c *ui.Context, p Props) {
 
 func swatch(c *ui.Context, color ui.Color) {
 	t := c.Theme()
-	ui.Box(c).Size(t.Space(2.5), t.Space(2.5)).Shrink(0).Radius(2).Background(color)
+	ui.Box(c).Size(t.Space(2), t.Space(2)).Shrink(0).Radius(2).Background(color)
 }
 
 // extent is the value range the marks cover: each value, or each label's
@@ -385,7 +388,7 @@ func (d *plot) lines(c *ui.Context, area ui.Element, bands chart.Band, scale cha
 	}
 	chart.Anchor(c, xs[chosen], 1, side, ui.Start, func() {
 		card := ui.Column(c).Gap(t.Space(1)).Padding(t.Space(1.5), t.Space(2)).Margin(0, t.Space(2)).
-			Radius(t.Radius).Background(t.Background).Border(1, t.Border).Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, .12))
+			Radius(t.Radius).Background(t.Background).Border(1, t.Border).Shadow(0, 4, 6, 0, shade(t, .07))
 		card.Children(func() {
 			ui.Text(c, d.labels[chosen]).NoWrap().FontSize(t.FontSize * .875).FontWeight(600)
 			for j, values := range d.values {
@@ -443,7 +446,7 @@ func renderPieChart(c *ui.Context, p Props) {
 	if semi {
 		height = outer
 	}
-	ui.Row(c.Key(p.Key())).FillWidth().Wrap().AlignItems(ui.Center).Gap(t.Space(6)).Children(func() {
+	p.place(ui.Row(c.Key(p.Key()))).FillWidth().Wrap().AlignItems(ui.Center).Gap(t.Space(6)).Children(func() {
 		ring := ui.Box(c).Size(2*outer, height).Shrink(0).Role(ui.RoleImage).Label(strings.Join(summary, ", "))
 		hover := -1
 		if x, y, over := ring.PointerPosition(); over {
@@ -457,7 +460,7 @@ func renderPieChart(c *ui.Context, p Props) {
 					hover = i
 				}
 				if i == hover {
-					row.Background(t.Surface)
+					row.Background(muted(t))
 				}
 				row.Children(func() {
 					swatch(c, colors[i])
@@ -477,7 +480,7 @@ func renderPieChart(c *ui.Context, p Props) {
 			cx, cy := r.X+outer, r.Y+outer
 			if total == 0 {
 				// Nothing to divide: show where the pie would be.
-				painter.FillPath(chart.Sector(cx, cy, inner, outer-t.Space(1), turn), t.Surface)
+				painter.FillPath(chart.Sector(cx, cy, inner, outer-t.Space(1), turn), muted(t))
 				return
 			}
 			for i, s := range pie {

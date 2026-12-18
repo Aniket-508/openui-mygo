@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"math"
 	"strings"
 
@@ -8,15 +9,17 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var (
-	violet = ui.Hex("#5e4ce5")
-	ink    = ui.Hex("#171a32")
-	muted  = ui.Hex("#636981")
-	white  = ui.Hex("#ffffff")
-	light  = ui.LightTheme().WithAccent(violet)
-	dark   = ui.DarkTheme()
-)
+// markSVG is the OpenUI for MyGo mark: a card of generated interface, drawn
+// in currentColor so that it takes the colour of the text around it. The
+// header shows it and -logo renders media/logo-*.png from it.
+//
+//go:embed mark.svg
+var markSVG []byte
 
+var mark = ui.MustParseSVG(markSVG)
+
+// view draws the chat panel in the components' own theme beside the
+// inspector, which is always dark.
 func (a *chat) view(c *ui.Context) {
 	if a.rest != "" && c.Shortcut(0, ui.KeyEscape) {
 		a.stop()
@@ -24,9 +27,14 @@ func (a *chat) view(c *ui.Context) {
 	// The frame that takes the last line still follows it into view.
 	streaming := a.rest != ""
 	a.stream(c)
-	c.SetTheme(light)
+	// Before SetTheme, the context's theme is the system's appearance.
+	if a.dark || c.Theme().Dark {
+		c.SetTheme(a.night)
+	} else {
+		c.SetTheme(a.light)
+	}
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		ui.Column(c).WidthPercent(54).Background(ui.Hex("#f5f6fb")).Children(func() {
+		ui.Column(c).Grow(55).Width(0).MinWidth(0).Children(func() {
 			a.header(c)
 			a.transcript(c, streaming)
 			a.composer(c)
@@ -35,33 +43,58 @@ func (a *chat) view(c *ui.Context) {
 	})
 }
 
-func mark(c *ui.Context) {
-	ui.Row(c).Size(32, 32).Center().Gap(2).Radius(10).Background(violet).Children(func() {
-		for _, h := range [...]float32{9, 19, 13} {
-			ui.Box(c).Size(4, h).Radius(2).Background(white)
-		}
+// keyed records where a keyed widget of the chrome is, for input scripts.
+func (a *chat) keyed(key string, e ui.Element) ui.Element {
+	a.boxes[key] = e.Bounds()
+	return e
+}
+
+// shadowXS is shadcn's shadow-xs, the one quiet drop shadow under controls.
+func shadowXS(c *ui.Context, e ui.Element) ui.Element {
+	alpha := float32(.05)
+	if c.Theme().Dark {
+		alpha = .2
+	}
+	return e.Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, alpha))
+}
+
+// avatar is the mark in a small bordered circle: the assistant's.
+func avatar(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Size(32, 32).Shrink(0).Center().Radius(16).Background(t.Background).Border(1, t.Border).Children(func() {
+		ui.Icon(c, mark).Size(18, 18).TextColor(t.Text)
 	})
 }
 
 func (a *chat) header(c *ui.Context) {
-	ui.Row(c).Height(76).PaddingX(24).Gap(10).Background(white).Children(func() {
-		mark(c)
-		ui.Text(c, "OpenUI").FontSize(21).Bold().TextColor(ink)
-		ui.Text(c, "/").FontSize(20).TextColor(ui.Hex("#acaec0"))
-		ui.Text(c, "MyGo").FontSize(21).FontWeight(600).TextColor(violet)
-		ui.Spacer(c)
-		ui.Row(c).Padding(4).Radius(12).Gap(2).Background(ui.Hex("#edeff6")).Children(func() {
+	t := c.Theme()
+	ui.Row(c).Height(76).Shrink(0).PaddingX(26).Gap(10).Justify(ui.SpaceBetween).
+		Background(t.Background).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		ui.Row(c).Gap(10).Children(func() {
+			ui.Icon(c, mark).Size(30, 30).TextColor(t.Text)
+			ui.Text(c, "OpenUI for MyGo").FontSize(17).FontWeight(600).TextColor(t.Text)
+		})
+		index := 0
+		for i := range samples {
+			if a.selected == &samples[i] {
+				index = i
+			}
+		}
+		seg := ui.SegmentedBase(c, &index, len(samples))
+		seg.Track.Label("Example").Padding(3).Radius(10).Background(t.SurfaceHover).Children(func() {
 			for i := range samples {
 				s := &samples[i]
-				active := a.selected == s
-				b := ui.ButtonBase(c.Key(s.name)).Label(s.name).AccessSelected(active).
-					Height(32).PaddingX(14).Center().Radius(9).TextColor(muted)
-				if active {
-					b.Background(white).TextColor(violet)
-				} else if b.Hovered() {
-					b.Background(ui.Hex("#f8f9ff"))
+				b := a.keyed(s.key, seg.Segment(i).Label(s.name).Height(30).PaddingX(14).Center().Radius(7))
+				ink := t.TextMuted
+				switch {
+				case i == index:
+					shadowXS(c, b.Background(t.Background))
+					ink = t.Text
+				case b.Hovered():
+					ink = t.Text
 				}
-				b.Children(func() { ui.Text(c, s.name).FontWeight(600).FontSize(14) })
+				b.Children(func() { ui.Text(c, s.name).FontSize(14).FontWeight(500).TextColor(ink) })
+				// A click on the segment already chosen replays its response.
 				b.OnClick(func() { a.open(s, s.prompt) })
 			}
 		})
@@ -69,67 +102,85 @@ func (a *chat) header(c *ui.Context) {
 }
 
 func (a *chat) transcript(c *ui.Context, streaming bool) {
+	t := c.Theme()
 	// Follow the growing reply until the reader scrolls away.
 	if streaming && a.transcriptScroll.Y >= a.transcriptScroll.MaxY {
 		a.transcriptScroll.Y = math.MaxFloat32
 	}
-	ui.Scroll(c.Key(a.id)).TrackScroll(&a.transcriptScroll).Grow(1).Padding(20, 28).Gap(14).Children(func() {
+	scroll := ui.Scroll(c.Key(a.id)).TrackScroll(&a.transcriptScroll).Grow(1).Padding(22, 30).Gap(18)
+	a.keyed("transcript", scroll).Children(func() {
 		ui.Column(c).AlignSelf(ui.End).MaxWidthPercent(88).Padding(12, 18).
-			Radius(16).Background(ui.Hex("#e7e5ff")).Children(func() {
-			ui.Text(c, a.question).FontSize(15).FontWeight(500).TextColor(ui.Hex("#362b81")).Selectable()
+			Radius(14).Background(t.SurfaceHover).Children(func() {
+			ui.Text(c, a.question).FontSize(15).TextColor(t.Text).Selectable()
 		})
-		ui.Row(c).Gap(10).Children(func() {
-			mark(c)
-			ui.Text(c, "MyGo").FontSize(16).FontWeight(600).TextColor(ink)
-		})
-		ui.Column(c).Padding(20).Gap(8).Background(white).Radius(16).
-			Border(1, ui.Hex("#e1e3ef")).Busy(a.rest != "").Children(func() {
-			a.session.Render(c)
-			if a.rest == "" {
-				issues := a.session.Diagnostics()
-				for i := range issues {
-					ui.Textf(c, "%s: %s", issues[i].Code, issues[i].Message).TextColor(c.Theme().Danger)
+		ui.Column(c).Gap(12).FillWidth().Children(func() {
+			ui.Row(c).Gap(10).Children(func() {
+				avatar(c)
+				ui.Text(c, "MyGo").FontSize(14).FontWeight(600).TextColor(t.Text)
+			})
+			// shadcn's Card: a hairline frame and shadow-sm.
+			ui.Column(c).Padding(20).Gap(8).FillWidth().Background(t.Background).Radius(14).
+				Border(1, t.Border).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, .06)).Busy(a.rest != "").Children(func() {
+				a.session.Render(c)
+				if a.rest == "" {
+					issues := a.session.Diagnostics()
+					for i := range issues {
+						ui.Textf(c, "%s: %s", issues[i].Code, issues[i].Message).TextColor(t.Danger)
+					}
 				}
-			}
+			})
 		})
 		if events := a.session.DrainEvents(); len(events) != 0 {
 			a.lastEvent = &events[len(events)-1]
 		}
 		if a.lastEvent != nil {
-			ui.Text(c, "Received locally: "+a.lastEvent.HumanFriendlyMessage).Role(ui.RoleStatus).FontWeight(600).TextColor(ui.Hex("#087466"))
+			ui.Text(c, "Received locally: "+a.lastEvent.HumanFriendlyMessage).Role(ui.RoleStatus).
+				FontSize(14).FontWeight(500).TextColor(t.TextMuted)
 		}
 		if a.session.Phase() == openui.Cancelled {
-			ui.Button(c, "Replay response").AlignSelf(ui.Start).OnClick(func() { a.open(a.selected, a.question) })
+			ui.Button(c, "Replay response").AlignSelf(ui.Start).Height(36).PaddingX(16).FontWeight(500).
+				OnClick(func() { a.open(a.selected, a.question) })
 		}
 	})
 }
 
 func (a *chat) composer(c *ui.Context) {
-	ui.Column(c).Padding(0, 28, 18, 28).Gap(9).Children(func() {
-		box := ui.Row(c).Background(white).Radius(16).Gap(8).Padding(8).Border(1, ui.Hex("#d6d8e9"))
+	t := c.Theme()
+	ui.Column(c).Padding(0, 30, 20, 30).Gap(9).Children(func() {
+		box := shadowXS(c, ui.Row(c).Background(t.Background).Radius(12).Gap(8).Padding(8).Border(1, t.Border))
 		box.Children(func() {
-			input := ui.TextInputBase(c, &a.draft).Label("Message").Grow(1).Height(40).PaddingX(10).
-				FontSize(15).TextColor(ink).Placeholder("Ask about orders, sign up, tickets or the launch...").
-				PlaceholderColor(muted).OnSubmit(a.send)
+			input := a.keyed("composer", ui.TextInputBase(c, &a.draft).Label("Message").Grow(1).Height(42).PaddingX(11).
+				FontSize(15).TextColor(t.Text).Placeholder("Ask about orders, sign up, tickets or the launch...").
+				PlaceholderColor(t.TextMuted).OnSubmit(a.send))
 			if input.Focused() {
-				box.BorderColor(violet)
+				box.BorderColor(t.TextMuted)
 			}
 			if input.Changed() {
 				a.hint = false
 			}
 			empty := strings.TrimSpace(a.draft) == ""
 			if a.rest != "" && empty {
-				ui.Button(c, "Stop").Height(38).PaddingX(20).Radius(10).FontWeight(600).OnClick(a.stop)
-			} else {
-				ui.PrimaryButton(c, "Send").Height(38).PaddingX(20).Radius(10).FontWeight(600).
-					Disabled(empty).OnClick(a.send)
+				shadowXS(c, a.keyed("stop", ui.Button(c, "Stop").Height(36).PaddingX(16).FontWeight(500).OnClick(a.stop)))
+				return
 			}
+			send := ui.ButtonBase(c).Label("Send").Disabled(empty).Height(36).PaddingX(16).Radius(8).Center().OnClick(a.send)
+			fill := t.Accent
+			switch {
+			case empty:
+				fill = fill.Alpha(.5)
+			case send.Pressed():
+				fill = t.AccentPressed
+			case send.Hovered():
+				fill = t.AccentHover
+			}
+			shadowXS(c, a.keyed("send", send.Background(fill))).Children(func() {
+				ui.Text(c, "Send").FontSize(14).FontWeight(500).TextColor(t.AccentText)
+			})
 		})
+		note, ink := "Local demo · Each prompt replays a sample response.", t.TextMuted
 		if a.hint {
-			ui.Text(c, "Try one of the four local topics: orders, sign up, tickets or the launch brief.").
-				Role(ui.RoleStatus).FontSize(13).TextColor(violet)
-		} else {
-			ui.Text(c, "Local demo   /   Each prompt replays a sample response.").FontSize(13).TextColor(muted)
+			note, ink = "Try one of the four local topics: orders, sign up, tickets or the launch.", t.Text
 		}
+		ui.Text(c, note).Role(ui.RoleStatus).FontSize(12).TextColor(ink)
 	})
 }

@@ -24,8 +24,14 @@ func main() {
 	session := openui.NewSession()
 	session.Replace(source)
 	var receipt string
+	light, dark := openui.Theme(false), openui.Theme(true)
 	view := func(c *ui.Context) {
-		t := c.Theme()
+		// Before SetTheme, the context's theme follows the system's appearance.
+		t := light
+		if c.Theme().Dark {
+			t = dark
+		}
+		c.SetTheme(t)
 		ui.Scroll(c).Fill().Padding(24).Gap(16).Children(func() {
 			session.Render(c)
 			issues := session.Diagnostics()
@@ -41,7 +47,7 @@ func main() {
 				}
 			}
 			if receipt != "" {
-				ui.Column(c).Gap(8).Padding(16).Radius(10).Background(t.Surface).Children(func() {
+				ui.Column(c).Gap(8).Padding(16).Radius(10).Background(t.SurfaceHover).Children(func() {
 					ui.Text(c, "Last local event").FontWeight(600).TextColor(t.TextMuted)
 					ui.Text(c, receipt).Font("monospace").FontSize(13).Selectable()
 				})

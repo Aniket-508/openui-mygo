@@ -39,6 +39,10 @@ func (s *Session) Render(c *ui.Context) {
 	if s.root == nil {
 		return
 	}
+	if s.boxes == nil {
+		s.boxes = make(map[string]ui.Rect)
+	}
+	clear(s.boxes)
 	// A new response must not inherit the old editor, selection or popup
 	// state, even when the model emits precisely the same component keys.
 	key := struct {
@@ -49,6 +53,29 @@ func (s *Session) Render(c *ui.Context) {
 		s.render(c, s.root)
 	})
 }
+
+// Bounds returns where the last Render drew the component whose widget key
+// is key (Props.Key), in window DIPs as ui.Element.Bounds gives them, and
+// whether it showed. A field's box is its control's; the box of a TabItem,
+// an AccordionItem or a SelectItem is the trigger that shows it, while the
+// tabs show or the Select's menu is open. A host anchors its own interface
+// to a component with it, as a guided tour does, and a script drives the
+// response with input where a user would.
+func (s *Session) Bounds(key string) (ui.Rect, bool) {
+	r, ok := s.boxes[key]
+	return r, ok && r.W > 0 && r.H > 0
+}
+
+// place records where e, the widget showing the component with key, is.
+// Element.Bounds is the last frame's box, which holds still while nothing
+// moves, and is empty in an element's first frame.
+func (s *Session) place(key string, e ui.Element) ui.Element {
+	s.boxes[key] = e.Bounds()
+	return e
+}
+
+// place records the box of the component's own widget, e.
+func (p Props) place(e ui.Element) ui.Element { return p.s.place(p.e.key, e) }
 
 // render draws one element with its built-in renderer or custom view.
 func (s *Session) render(c *ui.Context, e *element) {
@@ -70,7 +97,7 @@ func (s *Session) render(c *ui.Context, e *element) {
 // diagnostic, and the rest of the response keeps working.
 func (s *Session) custom(c *ui.Context, p Props, view View) {
 	var failure any
-	box := ui.Column(c.Key(p.e.key)).MinWidth(0).Shrink(1)
+	box := p.place(ui.Column(c.Key(p.e.key)).MinWidth(0).Shrink(1))
 	box.Children(func() {
 		defer func() { failure = recover() }()
 		view(c, p)

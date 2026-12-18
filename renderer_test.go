@@ -136,3 +136,39 @@ chart = HorizontalBarChart(["A", "B"], [Series("x", [1, null]), Series("y", [-2,
 		t.Fatal("a missing value drew a bar")
 	}
 }
+
+// TestBounds checks that a component's box is in the window coordinates
+// input takes, so a host can point at what the response drew.
+func TestBounds(t *testing.T) {
+	lib := openui.NewLibrary()
+	var key string
+	pressed := false
+	err := lib.Register(openui.ComponentDef{Name: "Probe", Description: "A button."}, func(c *ui.Context, p openui.Props) {
+		key = p.Key()
+		if ui.Button(c.Key(p.Key()), "Probe").Clicked() {
+			pressed = true
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := lib.NewSession()
+	if !s.Replace(`root = Stack([TextContent("Above"), Probe()])`) {
+		t.Fatal(s.Diagnostics())
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Padding(40).Children(func() { s.Render(c) })
+	}, 320, 240)
+	tt.Frame()
+	box, ok := s.Bounds(key)
+	if !ok || box.X < 40 || box.Y <= 40 {
+		t.Fatalf("Probe at %+v, shown %v", box, ok)
+	}
+	tt.ClickAt(box.X+box.W/2, box.Y+box.H/2)
+	if !pressed {
+		t.Fatal("a click at the middle of the Probe's box missed it")
+	}
+	if _, ok := s.Bounds(key + "/missing"); ok {
+		t.Fatal("a key the response does not have has a box")
+	}
+}

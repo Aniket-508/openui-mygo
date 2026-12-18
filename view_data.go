@@ -73,18 +73,18 @@ func renderTable(c *ui.Context, p Props) {
 	// A nil ListState lets MyGo retain the column layout and scroll offsets
 	// under the table key. Only visible cells need to be materialized.
 	height := t.Space(8) * float32(1+min(rows, 8))
-	ui.Table(c.Key(p.Key()), nil, columns, rows, func(row, col int) {
+	p.place(ui.Table(c.Key(p.Key()), nil, columns, rows, func(row, col int) {
 		if parts := cols[col].slot("data"); row < len(parts) && parts[row] != nil {
 			p.s.render(c, parts[row])
 			return
 		}
 		ui.Text(c, cells[col][row]).SingleLine()
-	}).FillWidth().Height(height+2).Radius(t.Radius).Border(1, t.Border)
+	})).FillWidth().Height(height+2).Radius(t.Radius).Border(1, t.Border)
 }
 
 func renderTagBlock(c *ui.Context, p Props) {
 	size := p.String("size")
-	ui.Row(c.Key(p.Key())).Wrap().Gap(c.Theme().Space(1.5)).FillWidth().Children(func() {
+	p.place(ui.Row(c.Key(p.Key()))).Wrap().Gap(c.Theme().Space(1.5)).FillWidth().Children(func() {
 		for _, label := range p.Strings("tags") {
 			tag(c, label, size, "neutral")
 		}
@@ -92,36 +92,37 @@ func renderTagBlock(c *ui.Context, p Props) {
 }
 
 func renderTag(c *ui.Context, p Props) {
-	tag(c.Key(p.Key()), p.String("text"), p.String("size"), p.String("variant"))
+	p.place(tag(c.Key(p.Key()), p.String("text"), p.String("size"), p.String("variant")))
 }
 
-// tag draws a short label on a pill: a neutral one on the surface color, a
-// status one on a tint of its color, in an ink mixed toward the text color
-// so that it reads in light and dark themes alike. It keeps its text on one
-// line and ends it with an ellipsis rather than stretch a table cell.
-func tag(c *ui.Context, label, size, variant string) {
+// tag draws shadcn's Badge: outlined for a neutral tag, on the muted fill in
+// its status colour for the others, which the package's Theme keeps grey,
+// and solid in the danger colour for danger. It keeps its text on one line
+// and ends it with an ellipsis rather than stretch a table cell.
+func tag(c *ui.Context, label, size, variant string) ui.Element {
 	t := c.Theme()
-	background, ink := t.Surface, t.Text
-	tinted := func(tint ui.Color) { background, ink = tint.Alpha(.14), tint.MixOklab(t.Text, .3) }
+	background, ink, border := muted(t), t.Text, muted(t)
 	switch variant {
-	case "info":
-		tinted(t.Accent)
+	case "neutral":
+		background, border = ui.Transparent, t.Border
 	case "success":
-		tinted(t.Success)
+		ink = t.Success
 	case "warning":
-		tinted(t.Warning)
+		ink = t.Warning
 	case "danger":
-		tinted(t.Danger)
+		background, ink, border = t.Danger, onDanger(t), t.Danger
 	}
-	font, padY, padX := t.FontSize*.8125, t.Space(1), t.Space(2)
+	// Every variant has a border, in its fill's colour where none shows,
+	// so that all of them are as tall.
+	font, padY, padX := t.FontSize*.8125, t.Space(.5), t.Space(2)
 	switch size {
 	case "sm":
-		font, padY, padX = t.FontSize*.75, t.Space(.5), t.Space(1.5)
+		font, padY, padX = t.FontSize*.75, t.Space(.25), t.Space(1.5)
 	case "lg":
-		font, padY, padX = t.FontSize*.875, t.Space(1.5), t.Space(3)
+		font, padY, padX = t.FontSize*.875, t.Space(1), t.Space(3)
 	}
-	ui.Row(c).AlignSelf(ui.Start).MinWidth(0).Shrink(1).Padding(padY, padX).Radius(t.Radius).
-		Background(background).Children(func() {
+	return ui.Row(c).AlignSelf(ui.Start).MinWidth(0).Shrink(1).Padding(padY, padX).Radius(t.Radius).
+		Background(background).Border(1, border).Children(func() {
 		ui.Text(c, label).SingleLine().FontSize(font).FontWeight(500).TextColor(ink)
 	})
 }
@@ -157,7 +158,7 @@ func renderListBlock(c *ui.Context, p Props) {
 	if l.small {
 		gap = t.Space(.5)
 	}
-	ui.Column(c.Key(p.Key())).FillWidth().Gap(gap).Role(ui.RoleList).Children(func() {
+	p.place(ui.Column(c.Key(p.Key()))).FillWidth().Gap(gap).Role(ui.RoleList).Children(func() {
 		for i, item := range items {
 			l.item(c, p.child(item), i)
 		}
@@ -191,7 +192,7 @@ func (l list) item(c *ui.Context, p Props, i int) {
 	if l.tall {
 		align = ui.Start
 	}
-	ui.Column(c.Key(p.Key())).FillWidth().Role(ui.RoleListItem).Children(func() {
+	p.place(ui.Column(c.Key(p.Key()))).FillWidth().Role(ui.RoleListItem).Children(func() {
 		b := s.controls[p.Key()]
 		if b == nil || b.plan == nil {
 			ui.Row(c).FillWidth().Gap(t.Space(3)).AlignItems(align).Padding(t.Space(2)).Children(content)
@@ -232,8 +233,8 @@ func (l list) marker(c *ui.Context, p Props, i int) {
 	}
 	if !l.images {
 		ui.Row(c).Size(side, side).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).
-			Radius(t.Radius).Background(t.Surface).Children(func() {
-			ui.Text(c, strconv.Itoa(i+1)).FontSize(t.FontSize * .875).FontWeight(500).TextColor(t.TextMuted)
+			Radius(t.Radius).Background(muted(t)).Children(func() {
+			ui.Text(c, strconv.Itoa(i+1)).FontSize(t.FontSize * .875).FontWeight(500).TextColor(t.Text)
 		})
 		return
 	}
@@ -245,9 +246,9 @@ func (l list) marker(c *ui.Context, p Props, i int) {
 	}
 	var frame ui.Element
 	if url := text(src); safeURL(url) {
-		frame = netimage.Image(c, url, netimage.Options{MaxSide: int(3 * side), Placeholder: t.Surface})
+		frame = netimage.Image(c, url, netimage.Options{MaxSide: int(3 * side), Placeholder: muted(t)})
 	} else {
-		frame = ui.Box(c).Background(t.Surface)
+		frame = ui.Box(c).Background(muted(t))
 	}
 	frame.Size(side, side).Shrink(0).Radius(t.Radius).Clip().Role(ui.RoleImage).Label(text(alt))
 }
@@ -257,7 +258,7 @@ func (l list) marker(c *ui.Context, p Props, i int) {
 func renderFollowUpBlock(c *ui.Context, p Props) {
 	t := c.Theme()
 	s := p.s
-	ui.Column(c.Key(p.Key())).FillWidth().Children(func() {
+	p.place(ui.Column(c.Key(p.Key()))).FillWidth().Children(func() {
 		ui.Text(c, "Related queries").FontSize(t.FontSize*.875).TextColor(t.TextMuted).Padding(t.Space(2), 0)
 		ui.Divider(c)
 		ui.Column(c).FillWidth().MarginTop(t.Space(1)).Children(func() {
@@ -275,7 +276,7 @@ func (s *Session) followUpItem(c *ui.Context, p Props) {
 	t := c.Theme()
 	label := p.String("text")
 	enabled := s.phase == Ready && label != ""
-	row := ui.ButtonBase(c.Key(p.Key())).FillWidth().Justify(ui.SpaceBetween).Gap(t.Space(2)).
+	row := p.place(ui.ButtonBase(c.Key(p.Key()))).FillWidth().Justify(ui.SpaceBetween).Gap(t.Space(2)).
 		Padding(t.Space(2), t.Space(1)).Radius(t.Radius).Label(label).Disabled(!enabled)
 	if enabled && row.Hovered() {
 		row.Background(t.SurfaceHover)

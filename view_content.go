@@ -14,6 +14,7 @@ import (
 
 	openuilang "github.com/Aniket-508/openui-go/openui-lang"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/netimage"
 )
@@ -31,16 +32,16 @@ var contentViews = map[string]renderer{
 // renderTextContent shows plain text: the model's markup is never parsed.
 func renderTextContent(c *ui.Context, p Props) {
 	t := c.Theme()
-	text := ui.Text(c.Key(p.Key()), p.String("text")).MinWidth(0).Shrink(1)
+	text := p.place(ui.Text(c.Key(p.Key()), p.String("text"))).MinWidth(0).Shrink(1)
 	switch p.String("size") {
 	case "small":
 		text.FontSize(t.FontSize * .875)
 	case "small-heavy":
 		text.FontSize(t.FontSize * .875).FontWeight(600)
 	case "large":
-		text.FontSize(t.FontSize * 1.25)
+		text.FontSize(t.FontSize * 1.4)
 	case "large-heavy":
-		text.FontSize(t.FontSize * 1.55).FontWeight(650).Role(ui.RoleHeading).Level(1)
+		text.FontSize(t.FontSize * 1.7).FontWeight(600).Role(ui.RoleHeading).Level(1)
 	}
 }
 
@@ -52,7 +53,7 @@ func renderCardHeader(c *ui.Context, p Props) {
 		return
 	}
 	t := c.Theme()
-	ui.Column(c.Key(p.Key())).Gap(t.Space(1)).FillWidth().MinWidth(0).Children(func() {
+	p.place(ui.Column(c.Key(p.Key()))).Gap(t.Space(1)).FillWidth().MinWidth(0).Children(func() {
 		if title != "" {
 			ui.Text(c, title).FontSize(t.FontSize * 1.15).FontWeight(600).Role(ui.RoleHeading).Level(2).MinWidth(0)
 		}
@@ -65,7 +66,7 @@ func renderCardHeader(c *ui.Context, p Props) {
 // renderMarkdown shows Markdown in a Card's frame of the same variant.
 func renderMarkdown(c *ui.Context, p Props) {
 	t := c.Theme()
-	box := surface(t, ui.Column(c.Key(p.Key())).FillWidth().MinWidth(0), p.String("variant"))
+	box := surface(t, p.place(ui.Column(c.Key(p.Key()))).FillWidth().MinWidth(0), p.String("variant"))
 	box.Children(func() { p.s.prose(c, box, p.String("textMarkdown"), t.FontSize, t.Text) })
 }
 
@@ -83,14 +84,46 @@ var instant = markdown.Reveal{Unit: markdown.AtOnce, Fade: -1}
 // their descriptions, as the view loads nothing by itself.
 func (s *Session) prose(c *ui.Context, host ui.Element, src string, size float32, color ui.Color) {
 	o := *ui.Local(host, proseKey{}, func() *markdown.Options {
-		return &markdown.Options{Theme: &markdown.Theme{}, OnLink: s.openLink, Reveal: &instant}
+		return &markdown.Options{Theme: &markdown.Theme{CodeColors: &editor.Theme{}}, OnLink: s.openLink, Reveal: &instant}
 	})
-	o.Theme.FontSize, o.Theme.Text = size, color
+	dressProse(o.Theme, c.Theme(), size, color)
 	if s.phase == Streaming {
 		markdown.Stream(c, src, o).FillWidth()
 	} else {
 		markdown.View(c, src, o).FillWidth()
 	}
+}
+
+// dressProse dresses Markdown in t's colours, as the components are: links
+// in the text colour, code on the muted fill with its tokens in the text
+// colour, bold where they name something and muted where they are
+// literals, comments or punctuation, as the demo's inspector tints them.
+// Only what is wrong, a deletion, an invalid token or a caution, is red.
+// It keeps m's CodeColors, which it fills.
+func dressProse(m *markdown.Theme, t *ui.Theme, size float32, color ui.Color) {
+	code := m.CodeColors
+	*m = markdown.Theme{
+		FontSize: size, Text: color, Muted: t.TextMuted, Link: t.Text, LinkWeight: 500, Strong: t.Text,
+		Code: t.Text, CodeBackground: muted(t), CodeBlockBackground: muted(t).Alpha(.5), CodeBlockBorder: t.Border,
+		QuoteBar: t.Border, QuoteText: t.TextMuted, Rule: t.Border,
+		TableBorder: t.Border, TableHeader: muted(t).Alpha(.5), Mark: muted(t), Checkbox: t.Accent,
+		Alerts:     [5]ui.Color{t.Text, t.Success, t.Text, t.Warning, t.Danger},
+		CodeColors: code,
+	}
+	strong := editor.TokenStyle{Color: t.Text, Bold: true}
+	plain := editor.TokenStyle{Color: t.Text}
+	quiet := editor.TokenStyle{Color: t.TextMuted}
+	wrong := editor.TokenStyle{Color: t.Danger}
+	*code = editor.Theme{Text: t.Text}
+	k := &code.Tokens
+	k[editor.TokenKeyword], k[editor.TokenType], k[editor.TokenFunction] = strong, strong, strong
+	k[editor.TokenTag], k[editor.TokenHeading], k[editor.TokenStrong] = strong, strong, strong
+	k[editor.TokenString], k[editor.TokenEscape], k[editor.TokenRegexp] = quiet, quiet, quiet
+	k[editor.TokenOperator], k[editor.TokenPunctuation] = quiet, quiet
+	k[editor.TokenMeta], k[editor.TokenAttribute] = quiet, quiet
+	k[editor.TokenComment] = editor.TokenStyle{Color: t.TextMuted, Italic: true}
+	k[editor.TokenNumber], k[editor.TokenConstant], k[editor.TokenInserted] = plain, plain, plain
+	k[editor.TokenDeleted], k[editor.TokenInvalid] = wrong, wrong
 }
 
 // openLink turns a click on a Markdown link into an open_url event for the
@@ -119,8 +152,10 @@ func projectCallout(p *projector, e *element, _ string) bool {
 	return visible != openuilang.Bool(false)
 }
 
-// renderCallout draws a banner with its variant's icon, a title and a
-// Markdown description, as upstream renders it. A Callout bound to a
+// renderCallout draws shadcn's Alert: a bordered row with its variant's
+// icon, a title and a muted Markdown description. Only an error takes
+// colour, the theme's danger colour; the other statuses take theirs, which
+// the package's Theme keeps grey. A Callout bound to a
 // $variable has a dismiss button, which sets it to false once the response
 // is ready; upstream dismisses it on a timer instead, which takes a message
 // away before the user has read it.
@@ -131,18 +166,18 @@ func renderCallout(c *ui.Context, p Props) {
 	icons := calloutIcons()
 	switch p.String("variant") {
 	case "info":
-		icon, accent = icons.info, t.Accent
+		icon = icons.info
 	case "warning":
 		icon, accent = icons.warning, t.Warning
 	case "error":
-		icon, accent, border, body = icons.danger, t.Danger, t.Danger, t.Danger
+		icon, accent, border, body = icons.danger, t.Danger, t.Danger.Alpha(.5), t.Danger.Alpha(.9)
 	case "success":
 		icon, accent = icons.success, t.Success
 	}
 	title := p.String("title")
 	binding, _ := p.Value("visible").(openuilang.Binding)
-	box := ui.Row(c.Key(p.Key())).Gap(t.Space(3)).FillWidth().MinWidth(0).AlignItems(ui.Start).
-		Padding(t.Space(3), t.Space(4)).Radius(t.Radius*2).Background(t.Background).Border(1, border).
+	box := p.place(ui.Row(c.Key(p.Key()))).Gap(t.Space(3)).FillWidth().MinWidth(0).AlignItems(ui.Start).
+		Padding(t.Space(3), t.Space(4)).Radius(radiusLG(t)).Background(t.Background).Border(1, border).
 		Role(ui.RoleGroup).Label(title)
 	box.Children(func() {
 		if icon != nil {
@@ -151,7 +186,7 @@ func renderCallout(c *ui.Context, p Props) {
 		content := ui.Column(c).Gap(t.Space(.5)).Grow(1).Shrink(1).MinWidth(0)
 		content.Children(func() {
 			if title != "" {
-				ui.Text(c, title).FontWeight(600).MinWidth(0)
+				ui.Text(c, title).FontWeight(500).TextColor(accent).MinWidth(0)
 			}
 			if description := p.String("description"); description != "" {
 				p.s.prose(c, content, description, t.FontSize*.875, body)
@@ -161,11 +196,11 @@ func renderCallout(c *ui.Context, p Props) {
 			return
 		}
 		dismiss := ui.Button(c, "").Label("Dismiss").Tooltip("Dismiss").Padding(t.Space(1)).
-			Border(0, t.Border).Shadow(0, 0, 0, 0, ui.RGBA(0, 0, 0, 0)).Shrink(0).MarginTop(-t.Space(1)).MarginRight(-t.Space(2))
+			Border(0, t.Border).Shadow(0, 0, 0, 0, ui.Transparent).Shrink(0).MarginTop(-t.Space(1)).MarginRight(-t.Space(2))
 		if dismiss.Hovered() {
 			dismiss.Background(t.SurfaceHover)
 		} else {
-			dismiss.Background(ui.RGBA(0, 0, 0, 0))
+			dismiss.Background(ui.Transparent)
 		}
 		dismiss.Children(func() { ui.Icon(c, icons.close).TextColor(t.TextMuted) })
 		if dismiss.Clicked() {
@@ -224,8 +259,8 @@ const (
 func renderImage(c *ui.Context, p Props) {
 	t := c.Theme()
 	alt := p.String("alt")
-	frame := ui.Box(c.Key(p.Key())).FillWidth().MaxWidth(maxImageWidth).AspectRatio(1.5).Radius(t.Radius*2).
-		Background(t.Surface).Border(1, t.Border).Clip().Role(ui.RoleImage).Label(alt)
+	frame := p.place(ui.Box(c.Key(p.Key()))).FillWidth().MaxWidth(maxImageWidth).AspectRatio(1.5).Radius(radiusXL(t)).
+		Background(muted(t)).Border(1, t.Border).Clip().Role(ui.RoleImage).Label(alt)
 	var src ui.ImageSource
 	if p.s.phase != Streaming {
 		src = loadImage(c, frame, p.String("src"))
@@ -377,7 +412,7 @@ func renderCodeBlock(c *ui.Context, p Props) {
 		b.WriteByte('\n')
 	}
 	b.WriteString(fence)
-	box := ui.Column(c.Key(p.Key())).FillWidth().MinWidth(0)
+	box := p.place(ui.Column(c.Key(p.Key()))).FillWidth().MinWidth(0)
 	box.Children(func() { p.s.prose(c, box, b.String(), t.FontSize, t.Text) })
 }
 

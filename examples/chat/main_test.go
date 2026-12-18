@@ -75,6 +75,29 @@ func TestSwitchDuringStream(t *testing.T) {
 	}
 }
 
+// TestDemoScript plays the recorded demo's input script without encoding
+// it: every key a step taps must show at that moment, so a change to the
+// chrome or to the session's widget keys that would break the recording
+// fails here.
+func TestDemoScript(t *testing.T) {
+	steps, err := readScript("../chat-demo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newChat()
+	if err := a.play(steps, options{size: size{width, height}, scale: 1, fps: 12}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if a.selected != &samples[3] || len(a.session.Diagnostics()) != 0 {
+		t.Fatalf("the script should end on a clean showcase, got %s and %+v", a.selected.name, a.session.Diagnostics())
+	}
+	feedback, _ := a.session.State()["feedback"].(map[string]any)
+	topics, _ := feedback["topics"].(map[string]any)
+	if picked, _ := topics["value"].(map[string]any); picked["forms"] != true {
+		t.Fatalf("the script's last tap should tick Forms, state %v", a.session.State())
+	}
+}
+
 func TestShowcase(t *testing.T) {
 	a := newChat()
 	tt := ui.NewTester(a.view, width, height)

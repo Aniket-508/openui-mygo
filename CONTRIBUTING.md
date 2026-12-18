@@ -28,7 +28,8 @@ go mod tidy -diff
 | --- | --- |
 | `*.go` | The package: the component catalog, the session and the native views. |
 | `examples/*.oui` | Programs written for the official system prompt, shared by the tests and the examples. |
-| `examples/chat` | The interactive chat demo, which also records the media in `media/`. |
+| `examples/chat` | The interactive chat demo, which also records the media in `media/` from `examples/chat-demo.json`. |
+| `media/` | The demo's recordings and the logos, rendered from `examples/chat/mark.svg`. |
 | `examples/renderer` | Renders one `.oui` file (`OPENUI_FILE=…`). |
 | `examples/spec`, `examples/prompt` | Print the LibrarySpec and the system prompt. |
 
@@ -67,12 +68,35 @@ pass again, and add a change file describing what users see change.
 ## Recording the media
 
 The video, preview and screenshots in `media/` are recorded from the chat
-demo. With [FFmpeg](https://ffmpeg.org/download.html) and its `libx264`
-encoder on your `PATH`, regenerate all of them:
+demo: it plays the input script `examples/chat-demo.json` through MyGo's
+headless tester, so the recording is the same however fast the machine is.
+Each step happens at a time on the tester's clock: `tap` a widget by its key,
+`type` text a character every so many seconds, press a `key`, `scroll` a
+widget, or `wait`. Keys are the demo's own (`segment-orders`,
+`segment-signup`, `segment-tickets`, `segment-showcase`, `composer`, `send`,
+`stop`, `copy`, `transcript`) or a component's widget key from the session.
+`TestDemoScript` plays the script without encoding it and fails when a step's
+key shows nothing, so run the tests after changing the chrome or the widget
+keys.
+
+With [FFmpeg](https://ffmpeg.org/download.html) and its `libx264` encoder on
+your `PATH`, regenerate all of the media, the logos included, from the
+repository root:
 
 ```sh
-go run ./examples/chat -demo media
+go run ./examples/chat \
+  -script examples/chat-demo.json -size 1200x800 -scale 1.5 \
+  -fps 24 -duration 34.5 -pointer -video media/demo.mp4 -gif media/preview.gif \
+  -snap media/orders.png=6 -snap media/signup.png=16.6 \
+  -snap media/tickets.png=23.7 -snap media/showcase.png=34 -logo media
 ```
+
+`-gif` keeps the first `-gif-seconds` (7.6) of the video, the Orders
+sequence. `-snap path=seconds` writes a PNG at that moment without the
+pointer; without `-script`, `-snap path` writes the completed Orders reply
+alone. `-logo dir` renders `logo-light.png` and `logo-dark.png` from
+`examples/chat/mark.svg`, which the demo's header shows too. `-dark` records the
+chat panel dark.
 
 They are drawn with the system's fonts, so a recording on another OS changes
 every file: record on macOS, as the committed files were, to keep the diff to
