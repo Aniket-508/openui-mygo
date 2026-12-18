@@ -5,35 +5,56 @@
 // inside a scroll container and drain events after rendering. Only the host
 // decides whether to forward form data, navigate, or execute a tool.
 //
-// Run the offline demo with `go run ./examples/chat`. For a standalone view,
-// set OPENUI_FILE to a .oui path and run `go run ./examples/renderer`.
+// The language itself (parsing, streaming, evaluation, state, actions,
+// queries and mutations) is github.com/Aniket-508/openui-go/openui-lang, in
+// pure Go; this package adds the component catalog, the native widgets and
+// the safety rules a desktop host needs around untrusted model output.
 //
-// The official lang-core runtime is bundled with the package. To regenerate
-// it after changing internal/lang, run `npm --prefix internal/lang ci
-// --ignore-scripts` and `go generate .`. The same catalog drives the model
-// prompt printed by `npm --prefix internal/lang run --silent prompt`.
+// Run the offline demo with `go run ./examples/chat`. For a standalone view,
+// set OPENUI_FILE to a .oui path and run `go run ./examples/renderer`. Print
+// the catalog's LibrarySpec with `go run ./examples/spec` and its system
+// prompt with `go run ./examples/prompt`.
 package openui
 
 import (
 	"encoding/json"
+	"errors"
+	"net/url"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
-	"github.com/dop251/goja"
+	openuilang "github.com/Aniket-508/openui-go/openui-lang"
 )
 
 // Phase describes one response's lifetime. Only Ready can emit actions.
 type Phase uint8
 
 const (
+	// Idle is a session that has not begun a response.
 	Idle Phase = iota
+	// Streaming renders the program as it arrives; fields are editable but
+	// buttons are inert and no tool runs.
 	Streaming
+	// Ready is a finished response: buttons act and queries run.
 	Ready
+	// Cancelled is an interrupted or failed response, shown read-only.
 	Cancelled
 )
 
-const maxSource = 1 << 20
+const (
+	// maxSource bounds a program, a field value and a tool result.
+	maxSource = 1 << 20
+	// maxMessage bounds a stored message, which adds the state to the source.
+	maxMessage = 4 * maxSource
+	// maxEvents bounds the events a host has not drained.
+	maxEvents = 256
+	// maxPending bounds the tool calls a host has not answered, so a program
+	// cannot queue unbounded work by looping actions or queries.
+	maxPending = 64
+)
 
 // Diagnostic is a recoverable parser, evaluator, or renderer error or warning.
 type Diagnostic struct {
@@ -66,70 +87,102 @@ type ToolRequest struct {
 	Args json.RawMessage `json:"args"`
 }
 
+// toolID numbers tool requests across sessions, so a reply meant for an
+// earlier response can never match a call of a later one.
+var toolID atomic.Uint64
+
+var errTooManyPending = errors.New("too many pending tool calls")
+
+// tools are the tool names a response may call, per kind.
+type tools struct{ queries, mutations []string }
+
 // Session owns one mounted response. Use it on MyGo's UI thread and never
-// copy it. Parsing runs only when the program or its inputs change.
+// copy it. Evaluation runs only when the program or its inputs change.
 type Session struct {
-	engine      *engine
-	phase       Phase
-	generation  uint64
-	source      strings.Builder
-	root        *element
-	focus       string
-	tabs        map[string]string
-	state       map[string]any
-	issues      []Diagnostic
+	phase      Phase
+	generation uint64
+	source     string
+	stream     *openuilang.Stream
+	runtime    *openuilang.Runtime
+	root       *element
+	controls   map[string]*control
+	fields     []*control
+	focus      string
+	tabs       map[string]string
+	issues     []Diagnostic
+	// actionIssue is why the last press did not do all it asked for.
+	actionIssue *Diagnostic
 	events      []Event
 	tools       []ToolRequest
-	permissions string
-	started     time.Time
+	// pending maps the ToolRequest ids the host has not answered to the
+	// runtime's fetch ids.
+	pending map[uint64]uint64
+	// configured applies to the next response; allowed to this one.
+	configured, allowed tools
 }
 
-func NewSession() *Session        { return &Session{} }
-func (s *Session) Phase() Phase   { return s.phase }
-func (s *Session) Source() string { return s.source.String() }
+// NewSession returns an Idle session.
+func NewSession() *Session { return &Session{} }
 
-// State returns a read-only snapshot of bindings and edited fields.
-func (s *Session) State() map[string]any { return s.state }
+// Phase reports where the current response is in its lifetime.
+func (s *Session) Phase() Phase { return s.phase }
+
+// Source returns the program text received so far.
+func (s *Session) Source() string { return s.source }
+
+// State returns a snapshot of the $variables and edited form fields.
+func (s *Session) State() map[string]any {
+	if s.runtime == nil {
+		return map[string]any{}
+	}
+	return goMap(s.runtime.State())
+}
 
 // Diagnostics returns the current read-only list, cleared on recovery.
 func (s *Session) Diagnostics() []Diagnostic { return s.issues }
-func (s *Session) DrainEvents() []Event      { out := s.events; s.events = nil; return out }
+
+// DrainEvents returns and clears the events the user's actions produced.
+func (s *Session) DrainEvents() []Event { out := s.events; s.events = nil; return out }
+
+// DrainTools returns and clears the tool calls awaiting the host. Answer
+// each with CompleteTool.
 func (s *Session) DrainTools() []ToolRequest { out := s.tools; s.tools = nil; return out }
 
 // ConfigureTools sets separate allowlists for subsequent responses. Both
 // default to empty. Queries may be requested as soon as the stream finishes.
+// A call to a tool outside its list fails at once with a tool-not-found
+// diagnostic naming the allowed tools, and the host never sees it.
 func (s *Session) ConfigureTools(queries, mutations []string) {
-	data, _ := json.Marshal(map[string][]string{"query": queries, "mutation": mutations})
-	s.permissions = string(data)
+	s.configured = tools{slices.Clone(queries), slices.Clone(mutations)}
 }
 
+// fail ends the response for good: nothing renders and no call can resume.
 func (s *Session) fail(code, message string) bool {
-	s.phase, s.root, s.tools, s.engine = Cancelled, nil, nil, nil
+	s.phase, s.root, s.controls, s.fields, s.tools, s.pending, s.runtime = Cancelled, nil, nil, nil, nil, nil, nil
 	s.issues = []Diagnostic{{Source: "runtime", Code: code, Message: message}}
 	return false
 }
 
-func (s *Session) call(op string, args ...any) goja.Value {
-	value, err := s.engine.call(op, args...)
-	if err != nil {
-		s.fail("runtime-error", err.Error())
-		return nil
+// accept checks text the session is about to parse or store.
+func (s *Session) accept(text string, size int) bool {
+	if !utf8.ValidString(text) {
+		return s.fail("invalid-utf8", "Expected decoded UTF-8 text")
 	}
-	return value
+	if size > maxSource {
+		return s.fail("source-limit", "Program exceeds 1 MiB")
+	}
+	return true
 }
 
 // Begin clears prior state, events and pending tool calls and returns the
 // token required for every operation on this stream.
 func (s *Session) Begin() uint64 {
-	if s.engine == nil {
-		s.engine = newEngine()
+	*s = Session{
+		phase: Streaming, generation: s.generation + 1,
+		stream: openuilang.NewStream(library()), runtime: openuilang.NewRuntime(library()),
+		tabs: make(map[string]string), pending: make(map[uint64]uint64),
+		configured: s.configured, allowed: s.configured,
 	}
-	if s.permissions == "" {
-		s.permissions = "{}"
-	}
-	*s = Session{engine: s.engine, generation: s.generation + 1, phase: Streaming,
-		permissions: s.permissions, tabs: make(map[string]string), started: time.Now()}
-	s.call("reset", s.permissions)
 	return s.generation
 }
 
@@ -141,11 +194,30 @@ func (s *Session) Push(id uint64, delta string) bool {
 	if delta == "" {
 		return true
 	}
-	return s.parse(delta, false, true)
+	if !s.accept(delta, len(s.source)+len(delta)) {
+		return false
+	}
+	program := s.stream.Push(delta)
+	s.source = s.stream.Text()
+	s.apply(s.runtime.SetProgram(program, true))
+	s.refresh()
+	return true
 }
+
+// Finish ends the stream: the program is checked, buttons become active
+// and queries run.
 func (s *Session) Finish(id uint64) bool {
-	return s.phase == Streaming && s.generation == id && s.parse("", true, true)
+	if s.phase != Streaming || s.generation != id {
+		return false
+	}
+	s.phase = Ready
+	s.apply(s.runtime.SetProgram(s.stream.End(), false))
+	s.apply(s.runtime.EndStream())
+	s.refresh()
+	return true
 }
+
+// Cancel interrupts the stream, leaving what arrived on screen, read-only.
 func (s *Session) Cancel(id uint64) bool {
 	if s.phase != Streaming || s.generation != id {
 		return false
@@ -158,76 +230,143 @@ func (s *Session) Cancel(id uint64) bool {
 // consult Diagnostics for recoverable problems in the program.
 func (s *Session) Replace(source string) bool {
 	s.Begin()
-	return s.phase == Streaming && s.parse(source, true, false)
+	return s.mount(source)
 }
 
 // Update replaces the same complete program, keeping edits and bindings.
+// Pending tool calls and suspended actions are dropped: an edit can give a
+// statement another meaning, so an old result must not land in it.
 func (s *Session) Update(source string) bool {
-	return s.phase == Ready && s.parse(source, true, false)
-}
-func (s *Session) parse(text string, complete, appendDelta bool) bool {
-	if !utf8.ValidString(text) {
-		return s.fail("invalid-utf8", "Expected decoded UTF-8 text")
+	if s.phase != Ready {
+		return false
 	}
-	if len(text) > maxSource || (appendDelta && s.source.Len()+len(text) > maxSource) {
-		return s.fail("source-limit", "Program exceeds 1 MiB")
-	}
-	if !appendDelta {
-		s.source.Reset()
-		s.tools = nil
-	}
-	s.source.WriteString(text)
-	if complete {
-		s.phase = Ready
-		s.started = time.Now()
-	}
-	return s.call("parse", text, complete, appendDelta) != nil && s.refresh()
+	state, _ := s.runtime.Snapshot()
+	s.runtime = openuilang.NewRuntime(library())
+	s.pending, s.tools, s.actionIssue = make(map[uint64]uint64), nil, nil
+	s.apply(s.runtime.Restore(state, nil))
+	return s.mount(source)
 }
 
-func (s *Session) refresh() bool {
-	if s.phase == Ready && s.call("sync") == nil {
+// mount runs a complete program on the current runtime.
+func (s *Session) mount(source string) bool {
+	if !s.accept(source, len(source)) {
 		return false
 	}
-	v := s.call("snapshot")
-	if v == nil {
-		return false
-	}
-	var frame struct {
-		Root     *element
-		State    map[string]any
-		Focus    string
-		Issues   []Diagnostic
-		Events   []Event
-		Requests []ToolRequest
-	}
-	if err := json.Unmarshal([]byte(v.String()), &frame); err != nil {
-		return s.fail("render-error", err.Error())
-	}
-	if len(s.events)+len(frame.Events) > 256 {
-		return s.fail("event-limit", "Drain pending events before continuing")
-	}
-	s.root, s.state, s.issues = frame.Root, frame.State, frame.Issues
-	if frame.Focus != "" {
-		s.focus = frame.Focus
-	}
-	s.events = append(s.events, frame.Events...)
-	s.tools = append(s.tools, frame.Requests...)
+	s.phase, s.source = Ready, source
+	s.apply(s.runtime.SetProgram(openuilang.Parse(source, library()), false))
+	s.apply(s.runtime.EndStream())
+	s.refresh()
 	return true
 }
 
-func (e *element) statement(id string) *element {
-	if e == nil || id == "" {
-		return nil
+// ApplyPatch merges a completed OpenUI edit by statement name.
+func (s *Session) ApplyPatch(patch string) bool {
+	if s.phase != Ready || len(patch) > maxSource || !utf8.ValidString(patch) {
+		return false
 	}
-	if e.StatementID == id {
-		return e
+	return s.Update(openuilang.Merge(s.source, patch))
+}
+
+// apply carries out the runtime's effects. Fetches become tool requests, or
+// fail at once when not allowed; the failure's own effects run in turn.
+func (s *Session) apply(effects []openuilang.Effect) {
+	for len(effects) > 0 {
+		switch e := effects[0].(type) {
+		case openuilang.FetchEffect:
+			effects = append(effects, s.request(e)...)
+		case openuilang.EventEffect:
+			s.emit(e.Event)
+		case openuilang.WakeEffect, openuilang.RedrawEffect:
+			// The host advances refreshes with Tick, and every caller
+			// projects the tree again.
+		}
+		effects = effects[1:]
 	}
-	for _, child := range e.Children {
-		if match := child.statement(id); match != nil {
-			return match
+}
+
+func (s *Session) request(f openuilang.FetchEffect) []openuilang.Effect {
+	kind, allowed := "query", s.allowed.queries
+	if f.Mutation {
+		kind, allowed = "mutation", s.allowed.mutations
+	}
+	switch {
+	case !slices.Contains(allowed, f.Tool):
+		return s.runtime.Deliver(f.ID, nil, openuilang.ToolNotFoundError{Tools: allowed}, time.Now())
+	case len(s.pending) >= maxPending:
+		return s.runtime.Deliver(f.ID, nil, errTooManyPending, time.Now())
+	}
+	id := toolID.Add(1)
+	s.pending[id] = f.ID
+	s.tools = append(s.tools, ToolRequest{ID: id, Kind: kind, Name: f.Tool, Args: openuilang.MarshalJSON(f.Args)})
+	return nil
+}
+
+func (s *Session) emit(e openuilang.Event) {
+	if e.Type == "open_url" {
+		u, _ := e.Params.Get("url")
+		if !safeURL(text(u)) {
+			s.actionIssue = &Diagnostic{
+				Source: "runtime", Code: "unsafe-url",
+				Message: "Only HTTP(S) links without credentials are allowed",
+			}
+			return
 		}
 	}
-	return nil
+	if len(s.events) >= maxEvents {
+		s.actionIssue = &Diagnostic{Source: "runtime", Code: "event-limit", Message: "Drain pending events before continuing"}
+		return
+	}
+	state, _ := e.FormState.(*openuilang.Map)
+	s.events = append(s.events, Event{
+		Type: e.Type, HumanFriendlyMessage: e.HumanFriendlyMessage,
+		Params: goMap(e.Params), FormName: e.FormName, FormState: goMap(state),
+	})
+}
+
+// safeURL accepts only web links: a file:, javascript: or custom-scheme URL
+// opened by the host could run or reveal local things, and credentials in
+// a link are a phishing vector.
+func safeURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil
+}
+
+// refresh projects the runtime's tree for the widgets and, once the stream
+// has finished, collects the diagnostics.
+func (s *Session) refresh() {
+	tree, _ := s.runtime.Tree()
+	p := newProjector(s.runtime)
+	s.root = p.project(tree, rootSlot, "", make(map[string]int), "", 0, 0)
+	s.controls, s.fields = p.controls, p.fields
+	if s.phase != Ready {
+		// Problems mid-stream are about text still to come.
+		s.issues = nil
+		return
+	}
+	problems := s.runtime.Problems()
+	issues := make([]Diagnostic, 0, len(problems)+len(p.issues)+2)
+	for i := range problems {
+		pr := &problems[i]
+		issues = append(issues, Diagnostic{
+			Source: string(pr.Source), Code: pr.Code, Message: pr.Message,
+			StatementID: pr.StatementID, Component: pr.Component, Path: pr.Path, Hint: pr.Hint,
+			Severity: pr.Severity, ToolName: pr.ToolName,
+		})
+	}
+	issues = append(issues, p.issues...)
+	if p.limited {
+		issues = append(issues, Diagnostic{
+			Source: "runtime", Code: "component-limit",
+			Message: "Program exceeds 4096 components or 64 levels; the rest is not shown",
+		})
+	}
+	if s.root == nil && len(issues) == 0 {
+		issues = append(issues, Diagnostic{Source: "runtime", Code: "no-root", Message: "No renderable root component"})
+	}
+	if s.actionIssue != nil {
+		issues = append(issues, *s.actionIssue)
+	}
+	s.issues = issues
 }
 
 // Edit changes the first field with this OpenUI statement ID.
@@ -247,17 +386,51 @@ func (s *Session) Press(statement string) bool {
 	return s.phase == Ready
 }
 
+// edit writes a field: its $variable when bound, else its form field. A
+// Select only takes one of its listed option values.
 func (s *Session) edit(key, value string) bool {
 	if (s.phase != Ready && s.phase != Streaming) || len(value) > maxSource || !utf8.ValidString(value) {
 		return false
 	}
-	v := s.call("edit", key, value)
-	return v != nil && v.ToBoolean() && s.refresh()
-}
-func (s *Session) press(key string) {
-	if s.phase == Ready && s.call("press", key) != nil {
-		s.refresh()
+	c := s.controls[key]
+	if c == nil || c.plan != nil || (c.kind == "Select" && !slices.Contains(c.options, value)) {
+		return false
 	}
+	if c.binding != "" {
+		s.apply(s.runtime.SetState(c.binding, openuilang.String(value)))
+	} else {
+		s.apply(s.runtime.SetField(c.form, strings.ToLower(c.kind), c.name, openuilang.String(value)))
+	}
+	s.refresh()
+	return true
+}
+
+// press runs a button's action. A submit button checks its form first and,
+// when a field fails, focuses the first such field instead of acting.
+func (s *Session) press(key string) {
+	c := s.controls[key]
+	if s.phase != Ready || c == nil || c.plan == nil {
+		return
+	}
+	s.actionIssue = nil
+	if c.submit {
+		if invalid := s.runtime.Validate(c.form); len(invalid) > 0 {
+			s.focus = s.fieldKey(c.form, invalid[0])
+			s.refresh()
+			return
+		}
+	}
+	s.apply(s.runtime.Act(c.label, c.form, c.plan))
+	s.refresh()
+}
+
+func (s *Session) fieldKey(form, name string) string {
+	for _, f := range s.fields {
+		if f.form == form && f.name == name {
+			return f.key
+		}
+	}
+	return ""
 }
 
 // CompleteTool resumes an authorized call. Stale and duplicate replies are
@@ -266,68 +439,108 @@ func (s *Session) CompleteTool(id uint64, result any, failure error) bool {
 	if s.phase != Ready {
 		return false
 	}
-	var message string
-	if failure != nil {
-		message = failure.Error()
-		result = nil
-	}
-	data, err := json.Marshal(result)
-	if err != nil || len(data) > maxSource {
+	fetch, ok := s.pending[id]
+	if !ok {
 		return false
 	}
-	v := s.call("complete", id, string(data), message)
-	return v != nil && v.ToBoolean() && s.refresh()
+	var value openuilang.Value
+	if failure == nil {
+		data, err := json.Marshal(result)
+		if err != nil || len(data) > maxSource {
+			return false
+		}
+		if value, err = openuilang.ParseJSON(data); err != nil {
+			return false
+		}
+	}
+	delete(s.pending, id)
+	s.apply(s.runtime.Deliver(fetch, value, failure, time.Now()))
+	s.refresh()
+	return true
 }
 
-// Tick advances Query refresh intervals from a host-owned timer.
+// Tick advances Query refresh intervals from a host-owned timer. Pass the
+// wall-clock time; tool results are timed with it too.
 func (s *Session) Tick(now time.Time) {
 	if s.phase != Ready {
 		return
 	}
-	if v := s.call("tick", now.Sub(s.started).Milliseconds()); v != nil && v.ToBoolean() {
-		s.refresh()
+	effects := s.runtime.Tick(now)
+	for _, e := range effects {
+		if _, wake := e.(openuilang.WakeEffect); !wake {
+			s.apply(effects)
+			s.refresh()
+			return
+		}
 	}
-}
-
-// ApplyPatch merges a completed OpenUI edit by statement name.
-func (s *Session) ApplyPatch(patch string) bool {
-	if s.phase != Ready || len(patch) > maxSource || !utf8.ValidString(patch) {
-		return false
-	}
-	v := s.call("patch", patch)
-	return v != nil && s.Update(v.String())
 }
 
 // StoredMessage includes local field values. Treat the result as private.
 func (s *Session) StoredMessage() string {
-	if s.engine == nil || s.phase == Idle {
+	if s.runtime == nil || s.phase == Idle {
 		return ""
 	}
-	if v := s.call("save"); v != nil {
-		return v.String()
-	}
-	return ""
+	// Only what the user or an action changed: declared defaults come from
+	// the program, so a later edit of a default still applies.
+	state, _ := s.runtime.Snapshot()
+	attributes := openuilang.NewMap(1)
+	attributes.Set("library", openuilang.String(libraryID+"@"+libraryVersion))
+	return openuilang.WriteMessage(openuilang.Message{
+		Content: s.source, Context: state,
+		Attributes: attributes, End: s.phase == Ready,
+	})
 }
 
 // LoadMessage restores compatible history. Interrupted messages render inertly.
 func (s *Session) LoadMessage(raw string) bool {
 	id := s.Begin()
-	if len(raw) > 4*maxSource || !utf8.ValidString(raw) {
+	if len(raw) > maxMessage || !utf8.ValidString(raw) {
 		return s.fail("invalid-message", "Invalid stored response")
 	}
-	v := s.call("load", raw)
-	if v == nil {
-		return false
-	}
-	if goja.IsNull(v) {
+	m := openuilang.ReadMessage(raw, false)
+	lib, _ := m.Attributes.Get("library")
+	version, _ := m.Attributes.Get("libraryVersion")
+	if (lib != nil && text(lib) != libraryID+"@"+libraryVersion) || (version != nil && text(version) != libraryVersion) {
 		return s.fail("incompatible-library", "Stored response uses a different library or version")
 	}
-	var message struct {
-		Source   string
-		Complete bool
+	if state, ok := m.Context.(*openuilang.Map); ok {
+		s.apply(s.runtime.Restore(state, nil))
 	}
-	if err := json.Unmarshal([]byte(v.String()), &message); err != nil {
-		return s.fail("invalid-message", err.Error())
+	if m.End || !strings.Contains(raw, openuilang.MessagePrefix+"content") {
+		return s.mount(m.Content)
 	}
-	return s.parse(message.Source, message.Complete, false) && (message.Complete || s.Cancel(id))
+	return s.Push(id, m.Content) && s.Cancel(id)
+}
+
+// goMap converts an object to plain Go values for the host.
+func goMap(m *openuilang.Map) map[string]any {
+	out := make(map[string]any, m.Len())
+	for k, v := range m.All() {
+		out[k] = goValue(v)
+	}
+	return out
+}
+
+func goValue(v openuilang.Value) any {
+	switch v := v.(type) {
+	case nil:
+		return nil
+	case openuilang.Bool:
+		return bool(v)
+	case openuilang.Number:
+		return float64(v)
+	case openuilang.String:
+		return string(v)
+	case openuilang.List:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = goValue(item)
+		}
+		return out
+	case *openuilang.Map:
+		return goMap(v)
+	default:
+		// A component, binding or plan kept in state: its JSON form.
+		return json.RawMessage(openuilang.MarshalJSON(v))
+	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -51,8 +52,7 @@ func writePNG(path string, img image.Image) error {
 		return err
 	}
 	if err := png.Encode(f, img); err != nil {
-		f.Close()
-		return err
+		return errors.Join(err, f.Close())
 	}
 	return f.Close()
 }
@@ -151,7 +151,7 @@ func (a *chat) play(dir string, video io.Writer) error {
 }
 
 func (a *chat) record(dir string) error {
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	// Keep previous captures intact if an interaction or encoder fails.
@@ -159,7 +159,7 @@ func (a *chat) record(dir string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() { _ = os.RemoveAll(tmp) }()
 	movie := filepath.Join(tmp, "demo.mp4")
 	encoder := exec.Command("ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgba",
 		"-video_size", fmt.Sprintf("%dx%d", width*3/2, height*3/2), "-framerate", fmt.Sprint(fps), "-i", "pipe:0",
@@ -173,7 +173,8 @@ func (a *chat) record(dir string) error {
 		return err
 	}
 	playErr := a.play(tmp, pipe)
-	pipe.Close()
+	// Closing stdin ends the stream; Wait reports any encoder failure.
+	_ = pipe.Close()
 	err = encoder.Wait()
 	if playErr != nil {
 		return playErr

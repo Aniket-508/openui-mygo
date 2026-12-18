@@ -45,8 +45,10 @@ add = Button("Add guest", @Set($guests, $guests + 1))
 - Create one `openui.NewSession()` per response. Call `s.Replace(source)` for a complete program, or `id := s.Begin()`, `s.Push(id, delta)` for each UTF-8 chunk, then `s.Finish(id)`.
 - Call `s.Render(c)` in a MyGo view on the UI thread. The host owns scrolling and displays `s.Diagnostics()`.
 - Read `s.DrainEvents()` after interactions. The host decides which data to send or URLs to open. Tools are disabled unless the host authorizes them.
+- Tools are named per kind with `s.ConfigureTools(queries, mutations)`. Read proposed calls with `s.DrainTools()`, run them yourself, and answer each with `s.CompleteTool(id, result, err)`. Call `s.Tick(time.Now())` from a timer for queries that refresh.
+- Save a response with `s.StoredMessage()` and restore it, edits included, with `s.LoadMessage(raw)`.
 
-The [component catalog](internal/lang/catalog.js) defines 16 components. Run `go run ./examples/spec` to export their ordered OpenUI schema. The app embeds the official [OpenUI language core](https://github.com/thesysdev/openui/tree/main/packages/lang-core) using [Goja](https://github.com/dop251/goja). Rendering needs no browser, webview or Node installation.
+The [component catalog](catalog.go) defines 16 components. Run `go run ./examples/spec` to export their ordered LibrarySpec, and `go run ./examples/prompt` to print the system prompt that teaches a model to use them. The language itself, parsing, streaming, state, actions, queries and mutations, comes from [openui-go](https://github.com/Aniket-508/openui-go), a pure Go implementation of OpenUI Lang. Everything is Go: rendering needs no browser, webview, JavaScript engine or Node installation.
 
 ## Record the walkthrough
 

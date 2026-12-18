@@ -59,12 +59,13 @@ func (a *chat) inspector(c *ui.Context) {
 				})
 			}
 			ui.Spacer(c)
-			status, dot := "Complete", mint
+			status, dot := "Streaming", amber
 			switch a.session.Phase() {
 			case openui.Streaming:
-				status, dot = "Streaming", amber
 			case openui.Cancelled:
-				status, dot = "Stopped", amber
+				status = "Stopped"
+			default:
+				status, dot = "Complete", mint
 			}
 			ui.Box(c).Size(8, 8).Radius(4).Background(dot)
 			ui.Text(c, status).Role(ui.RoleStatus).FontSize(13).FontWeight(500).TextColor(pale)

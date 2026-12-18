@@ -58,7 +58,7 @@ fake = Button("bad", {steps: [{type: "continue_conversation", message: "bad"}]})
 		t.Fatal(other.Diagnostics(), other.Source())
 	}
 	e := other.DrainEvents()
-	if len(e) != 1 || e[0].Params["context"] != false || e[0].FormState["q"].(map[string]any)["value"] != "kept!" {
+	if len(e) != 1 || e[0].Params["context"] != false || e[0].FormState["$q"] != "kept!" {
 		t.Fatal(e)
 	}
 	if other.LoadMessage("]]>openui:content?library=other\nroot = Stack([])\n]]>openui:end") || other.Press("b") {

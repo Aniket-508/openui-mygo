@@ -13,3 +13,20 @@ type element struct {
 	Labels, Data                                        []string
 	Values                                              []float64
 }
+
+// statement returns the first element, in document order, written as the
+// statement id.
+func (e *element) statement(id string) *element {
+	if e == nil || id == "" {
+		return nil
+	}
+	if e.StatementID == id {
+		return e
+	}
+	for _, child := range e.Children {
+		if match := child.statement(id); match != nil {
+			return match
+		}
+	}
+	return nil
+}

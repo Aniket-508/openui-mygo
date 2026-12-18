@@ -28,8 +28,9 @@ func main() {
 		t := c.Theme()
 		ui.Scroll(c).Fill().Padding(24).Gap(16).Children(func() {
 			session.Render(c)
-			for _, issue := range session.Diagnostics() {
-				ui.Textf(c, "%s: %s", issue.Code, issue.Message).TextColor(t.Danger).Selectable()
+			issues := session.Diagnostics()
+			for i := range issues {
+				ui.Textf(c, "%s: %s", issues[i].Code, issues[i].Message).TextColor(t.Danger).Selectable()
 			}
 			if events := session.DrainEvents(); len(events) != 0 {
 				data, err := json.MarshalIndent(events[len(events)-1], "", "  ")

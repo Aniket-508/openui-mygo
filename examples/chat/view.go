@@ -84,8 +84,9 @@ func (a *chat) transcript(c *ui.Context) {
 			Border(1, ui.Hex("#e1e3ef")).Busy(a.rest != "").Children(func() {
 			a.session.Render(c)
 			if a.rest == "" {
-				for _, issue := range a.session.Diagnostics() {
-					ui.Textf(c, "%s: %s", issue.Code, issue.Message).TextColor(c.Theme().Danger)
+				issues := a.session.Diagnostics()
+				for i := range issues {
+					ui.Textf(c, "%s: %s", issues[i].Code, issues[i].Message).TextColor(c.Theme().Danger)
 				}
 			}
 		})
