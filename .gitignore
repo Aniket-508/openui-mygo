@@ -1,1 +1,8 @@
 .DS_Store
+node_modules/
+/docs/.blume/
+/docs/.astro/
+/docs/dist/
+/docs/public/playground/
+/docs/.vercel/
+/.vercel/

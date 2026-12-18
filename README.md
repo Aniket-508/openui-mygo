@@ -19,6 +19,8 @@
 </p>
 
 <p align="center">
+  <a href="https://openui-mygo.vercel.app/playground/"><b>Playground</b></a> ·
+  <a href="https://openui-mygo.vercel.app/">Docs</a> ·
   <a href="media/demo.mp4?raw=true"><b>Demo video</b></a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="examples/showcase.oui">Showcase</a>
@@ -187,6 +189,8 @@ go run ./examples/chat
 ```
 
 The first build downloads dependencies. After that, the [chat example](examples/chat) runs offline with no API key. It matches prompts to four bundled programs and streams them one line at a time; the controls and calculations are live. The chat panel follows the system's light or dark appearance (`-dark` forces dark), beside an inspector showing the streamed source and the live bindings or host events.
+
+The [playground](https://openui-mygo.vercel.app/playground/) edits the four programs beside their rendering, in your browser: it is [a MyGo app](examples/playground) compiled to WebAssembly, and `go run ./examples/playground` opens it natively.
 
 | [Orders](examples/insights.oui) | [Sign up](examples/signup.oui) | [Tickets](examples/tickets.oui) | [Showcase](examples/showcase.oui) |
 | :---: | :---: | :---: | :---: |

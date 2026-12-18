@@ -1,0 +1,18 @@
+{
+  "name": "openui-mygo-docs",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "playground": "bash build-playground.sh",
+    "reference": "cd .. && go run ./internal/docgen -o docs/content/components.md",
+    "dev": "pnpm run playground && pnpm run reference && blume dev",
+    "build": "pnpm run playground && pnpm run reference && blume build"
+  },
+  "devDependencies": {
+    "blume": "2.3.0"
+  },
+  "packageManager": "pnpm@11.10.0"
+}

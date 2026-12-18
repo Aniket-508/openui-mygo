@@ -31,7 +31,34 @@ go mod tidy -diff
 | `examples/chat` | The interactive chat demo, which also records the media in `media/` from `examples/chat-demo.json`. |
 | `media/` | The demo's recordings and the logos, rendered from `examples/chat/mark.svg`. |
 | `examples/renderer` | Renders one `.oui` file (`OPENUI_FILE=…`). |
+| `examples/playground` | Edits the four programs beside their rendering; the docs site's playground, built for `js/wasm`. |
 | `examples/spec`, `examples/prompt` | Print the LibrarySpec and the system prompt. |
+| `docs/` | The docs site, built with [Blume](https://www.npmjs.com/package/blume) and pnpm. |
+| `internal/docgen` | Writes the docs' component reference from the catalog. |
+
+## Docs and playground
+
+The site needs Node 22.19 or later and pnpm, which `docs/package.json` pins
+(`corepack enable`, or any pnpm that follows `packageManager`):
+
+```sh
+cd docs
+pnpm install
+pnpm dev
+```
+
+`pnpm dev` and `pnpm build` first compile `examples/playground` to
+WebAssembly with `docs/build-playground.sh`, which runs the MyGo CLI at the
+version `go.mod` requires (`go run github.com/egoist/mygo/cmd/mygo@<version>
+build -platform web`), so Go is the only other requirement. They then
+regenerate `docs/content/components.md` with `go run ./internal/docgen`:
+change a component's notes in `internal/docgen/main.go`, never in the page,
+and commit the regenerated page; CI fails when it is out of date.
+
+`pnpm build` writes the static site to `docs/dist/`. Deploy only that folder
+(`vercel deploy --cwd docs/dist --prod`). The root `vercel.json` turns off
+Vercel's Git deployments: their builders have no Go toolchain, so a Git build
+would publish a site without its playground.
 
 ## How behaviour is decided
 

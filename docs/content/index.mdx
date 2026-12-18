@@ -1,0 +1,69 @@
+---
+title: OpenUI for MyGo
+description: Render streaming, interactive OpenUI Lang replies as native MyGo widgets in Go.
+sidebar:
+  label: Overview
+  icon: book-open
+---
+
+OpenUI for MyGo renders OpenUI Lang, the UI language models write, as native [MyGo](https://github.com/egoist/mygo) widgets. There is no browser, webview or JavaScript engine: a reply becomes buttons, forms, tables and charts drawn by MyGo, in Go. It includes the 42 official OpenUI components, and you can register your own.
+
+## Install
+
+With Go 1.27.3 or later:
+
+```sh
+go get github.com/Aniket-508/openui-mygo@v0.2.0
+```
+
+Go also fetches MyGo and the language runtime, [openui-go](https://openui-go.vercel.app). There is no cgo: MyGo opens the system's libraries at run time. On Linux it draws text with Pango and Cairo, which desktop distributions have.
+
+## Stream a reply
+
+Push the model's text into a `Session` as it arrives. Each push parses what has come so far, and the next frame draws it.
+
+```go
+import "github.com/Aniket-508/openui-mygo"
+
+func show(deltas []string) *openui.Session {
+	s := openui.NewSession()
+	id := s.Begin()
+	for _, delta := range deltas {
+		s.Push(id, delta)
+	}
+	s.Finish(id) // buttons act once the reply is complete
+	return s
+}
+```
+
+Draw it from a MyGo view with `s.Render(c)`. Say the model sends this:
+
+```text counter.oui
+root = Stack([total, add])
+$guests = 2
+total = TextContent("Total: $" + $guests * 24, "large-heavy")
+add = Button("Add guest", @Set($guests, $guests + 1))
+```
+
+It shows a \$48 total. **Add guest** raises it to \$72. The state lives in the reply, so this needs no Go code and no second model call.
+
+<a class="pass not-prose" href="/playground/" data-astro-reload="">
+  <span class="label">Try it in the playground <span aria-hidden="true">→</span></span>
+  <span class="stub">WebAssembly</span>
+</a>
+
+To reach your app, a reply uses `@ToAssistant`. In the <a href="/playground/#/tickets" data-astro-reload="">ticket example</a>, **Confirm selection** sends a message and a snapshot of the state. Read it with `DrainEvents()`.
+
+![The ticket example in the chat demo after adding two guests. The total is $96, and the host event shows $guests = 4 beside the source.](/tickets.webp)
+
+## Next steps
+
+- [Quickstart](/quickstart): create a module and open a window.
+- [Embed a response](/embedding): mount a reply in your own view.
+- [Stream a response](/streaming): partial text, cancellation and stable keys.
+- [Actions and tools](/actions): events, validation and tool calls.
+- [Custom components](/custom-components): register a native view.
+- [Theme](/theme): the shadcn/ui look, applied and changed.
+- [Component reference](/components): signatures and defaults.
+
+[Source on GitHub](https://github.com/Aniket-508/openui-mygo) · [API on pkg.go.dev](https://pkg.go.dev/github.com/Aniket-508/openui-mygo)

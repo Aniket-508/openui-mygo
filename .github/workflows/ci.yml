@@ -144,3 +144,35 @@ jobs:
           EOF
           go mod tidy
           go run .
+
+  docs:
+    name: Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+      # pnpm's version is docs/package.json's packageManager.
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: docs/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: docs/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: docs
+        run: pnpm install --frozen-lockfile
+      # Compiles examples/playground for js/wasm with the MyGo CLI at
+      # go.mod's version, regenerates the component reference, then builds
+      # the site into docs/dist.
+      - name: Build the site and the playground
+        working-directory: docs
+        run: pnpm build
+      - name: Component reference is up to date
+        run: git diff --exit-code docs/content/components.md
