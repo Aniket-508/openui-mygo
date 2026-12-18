@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 # go.mod's go line is the oldest Go users may build with. CI builds with the
-# latest patch of that line, so govulncheck reports this module's code and
+# latest patch of that line (check-latest skips the runner's cached, possibly
+# older patch), so govulncheck reports this module's code and
 # dependencies rather than standard-library fixes the user's toolchain has.
 env:
   GO_VERSION: "1.27.x"
@@ -31,6 +32,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       - name: Module is tidy
         run: go mod tidy -diff
       # Also checks gofumpt and goimports formatting (.golangci.yml).
@@ -54,6 +56,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
       # MyGo loads its libraries with purego, without cgo. On Linux it draws
       # text with Pango and Cairo, which it opens at run time: without them
       # text doesn't render, and the tester can't find anything by its text.
@@ -84,6 +87,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-latest: true
           cache-dependency-path: openui-mygo/go.sum
       # As in the test job: the program renders text through Pango.
       - name: Install Pango and a font
