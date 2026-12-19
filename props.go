@@ -35,7 +35,7 @@ func (p Props) Value(name string) openuilang.Value {
 	}
 	for i := range p.e.comp.params {
 		if p.e.comp.params[i].name == name {
-			return p.e.comp.params[i].def
+			return cloneDefault(p.e.comp.params[i].def)
 		}
 	}
 	return nil

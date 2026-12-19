@@ -116,7 +116,7 @@ saveBtn = Button("Save", Action([@Run(save), @ToAssistant("Note saved"), @Reset(
 
 1. `ConfigureTools(queries, mutations)` sets the allowlists for the replies that follow: here `s.ConfigureTools(nil, []string{"save"})`. A call to any other tool fails at once with a `tool-not-found` diagnostic, and your host never sees it.
 2. `DrainTools()` returns the calls awaiting you, each a `ToolRequest` with `ID`, `Kind` (`"query"` or `"mutation"`), `Name` and `Args` as JSON. Check the user's permissions and the arguments before you run one.
-3. `CompleteTool(id, result, err)` answers it. A stale or duplicate answer returns `false`.
+3. `CompleteTool(id, result, err)` answers it. A stale or duplicate answer returns `false` with `s.Err()` code `stale-tool`. A result that cannot be encoded, parsed, or fit in 1 MiB completes the call as a failure: the method returns `true`, releases the slot and reports `tool-error` in `Diagnostics`. A failed mutation does not resume its remaining steps.
 
 ```go
 for _, call := range session.DrainTools() {

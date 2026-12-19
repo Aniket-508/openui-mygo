@@ -60,6 +60,14 @@ Press **Accept** and the window says "Accepted". `Render` handles the press and 
 - Keep one session per reply in a list and find it by a stable ID, not an index, so a reply keeps its state as others arrive.
 - `openui.Theme` gives the reply shadcn/ui's look, here only inside `ui.Themed`. See [Theme](/theme).
 
+### Control image access
+
+`session.SetImagePolicy(func(src string) bool { return false })` disables image loads, including list thumbnails. The predicate receives the original source on the UI thread; keep it fast. It can restrict but not bypass the built-in rules. The policy persists across replies; pass `nil` to restore the defaults.
+
+### Handle rejected operations
+
+After a session operation returns `false`, check `session.Err()` immediately. Use `errors.As` with `*openui.OperationError` to inspect `Code` and `Message`. For example, `stale-stream` means a newer reply has replaced the stream; `source-limit` means the source exceeded 1 MiB. A successful operation clears the error. An accepted program may still have diagnostics.
+
 ## Show diagnostics
 
 `Diagnostics()` lists recoverable problems: parser errors, invalid arguments, components this catalog lacks, tool failures and limits. The list clears as the problems go away.
@@ -85,17 +93,21 @@ While a reply streams, a statement that hasn't arrived yet is no error: show dia
 
 ```go
 raw := session.StoredMessage() // private: it holds what the user typed
+if raw == "" {
+	log.Print(session.Err()) // do not overwrite earlier history
+	return
+}
 restored := openui.NewSession()
 if !restored.LoadMessage(raw) {
 	log.Print(restored.Diagnostics()) // incompatible-library, invalid-message
 }
 ```
 
-A message loads only into the same library and version. Registering a [custom component](/custom-components) changes the version, since the same arguments could mean something else. A reply saved mid-stream loads read-only.
+A message loads only into the same library and version. Registering a [custom component](/custom-components) or changing its defaults changes the version. A reply saved mid-stream loads read-only. The serialized source and state together must fit in 4 MiB; `StoredMessage` returns an empty string with error code `message-limit` above that limit.
 
 ## Edit a finished reply
 
-Two calls change a finished (`Ready`) reply and keep the user's input and bindings:
+Two calls change a finished (`Ready`) reply and keep the user's input and bindings. A rejected edit leaves the existing reply and pending calls intact. If a selected option disappears, its value is cleared:
 
 - `Update(source)` swaps in the whole new program. Pending tool calls and suspended actions are dropped, since an edit can give a statement another meaning.
 - `ApplyPatch(patch)` merges a model's edit by statement name: a statement in the patch replaces the one of that name in place, a new one is appended, and `name = null` deletes one. Statements `root` no longer reaches are dropped.

@@ -130,6 +130,10 @@ func dressProse(m *markdown.Theme, t *ui.Theme, size float32, color ui.Color) {
 // host, under the same rules as @OpenUrl's. Links to a heading of the text
 // stay inside it.
 func (s *Session) openLink(link string) {
+	if s.rendering {
+		s.interactions = append(s.interactions, func() { s.openLink(link) })
+		return
+	}
 	if s.phase != Ready || strings.HasPrefix(link, "#") {
 		return
 	}
@@ -213,6 +217,10 @@ func renderCallout(c *ui.Context, p Props) {
 // dismiss sets a Callout's visible $variable to false, through the runtime
 // so that everything else reading it follows, and projects the tree again.
 func (s *Session) dismiss(binding string) {
+	if s.rendering {
+		s.interactions = append(s.interactions, func() { s.dismiss(binding) })
+		return
+	}
 	if s.phase != Ready {
 		return
 	}
@@ -262,8 +270,8 @@ func renderImage(c *ui.Context, p Props) {
 	frame := p.place(ui.Box(c.Key(p.Key()))).FillWidth().MaxWidth(maxImageWidth).AspectRatio(1.5).Radius(radiusXL(t)).
 		Background(muted(t)).Border(1, t.Border).Clip().Role(ui.RoleImage).Label(alt)
 	var src ui.ImageSource
-	if p.s.phase != Streaming {
-		src = loadImage(c, frame, p.String("src"))
+	if url := p.String("src"); p.s.allowImage(url) {
+		src = p.s.loadImage(c, url)
 	}
 	frame.Children(func() {
 		if src != nil {
@@ -281,7 +289,7 @@ func renderImage(c *ui.Context, p Props) {
 // credentials, through netimage's cache. A local file is an absolute path
 // or a file: URL; a relative path is not loaded, as nothing says what it
 // is relative to. Other schemes never load.
-func loadImage(c *ui.Context, frame ui.Element, src string) ui.ImageSource {
+func (s *Session) loadImage(c *ui.Context, src string) ui.ImageSource {
 	if safeURL(src) {
 		pic, _ := netimage.Load(c, src, netimage.Options{MaxSide: maxImageSide})
 		return pic
@@ -290,8 +298,7 @@ func loadImage(c *ui.Context, frame ui.Element, src string) ui.ImageSource {
 	if path == "" {
 		return nil
 	}
-	l := *ui.Local(frame, localImageKey{}, func() *localImage { return &localImage{} })
-	return l.load(c, path)
+	return s.images.load(c, path)
 }
 
 // localPath returns the file src names, or "".
@@ -307,39 +314,6 @@ func localPath(src string) string {
 		return filepath.Clean(path)
 	}
 	return ""
-}
-
-// localImageKey keeps an Image's local picture on its frame, which lets it
-// go with the frame.
-type localImageKey struct{}
-
-// localImage is the picture of one local file, decoded off the UI thread.
-type localImage struct {
-	mu   sync.Mutex
-	path string
-	src  ui.ImageSource
-}
-
-// load returns the picture at path once decoded, and starts decoding it
-// when path is new to l.
-func (l *localImage) load(c *ui.Context, path string) ui.ImageSource {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.path != path {
-		l.path, l.src = path, nil
-		go func() {
-			// A file that is not a picture shows the alt text, as a broken
-			// link does in a browser.
-			src, _ := decodeFile(path)
-			l.mu.Lock()
-			if l.path == path {
-				l.src = src
-			}
-			l.mu.Unlock()
-			c.Invalidate()
-		}()
-	}
-	return l.src
 }
 
 var errNotPicture = errors.New("not a picture file")

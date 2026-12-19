@@ -55,10 +55,12 @@ type projector struct {
 	controls  map[string]*control
 	// fields holds the field controls in document order, to focus the first
 	// invalid one after a blocked submit.
-	fields  []*control
-	issues  []Diagnostic
-	count   int
-	limited bool
+	fields   []*control
+	stale    []*control
+	expanded int
+	issues   []Diagnostic
+	count    int
+	limited  bool
 }
 
 func newProjector(rt *openuilang.Runtime, cat *catalog, mutations []string) *projector {
@@ -70,6 +72,18 @@ func (p *projector) issue(code, message string, el *openuilang.Element) {
 		Source: "runtime", Code: code, Message: message,
 		Component: el.Name, StatementID: el.Statement,
 	})
+}
+
+// expand charges plain-data items that each create widgets but are not
+// projected as components. Keep their shared budget separate from depth
+// and node limits so a full 4096-cell table remains valid.
+func (p *projector) expand(n int) bool {
+	if n > maxCells-p.expanded {
+		p.limited = true
+		return false
+	}
+	p.expanded += n
+	return true
 }
 
 // reject reports data a component cannot show.
@@ -156,8 +170,13 @@ func (p *projector) slot(out *element, el *openuilang.Element, prm *param, form 
 	siblings := make(map[string]int)
 	var children []*element
 	found := false
+	parent := out.key + "/" + prm.name
 	for i, item := range items {
-		child := p.project(item, prm.accepts, out.key+"/"+prm.name, siblings, form, depth+1)
+		if p.count >= maxComponents {
+			p.limited = true
+			break
+		}
+		child := p.project(item, prm.accepts, parent, siblings, form, depth+1)
 		switch {
 		case prm.open && child != nil && !found:
 			// Keep positions: a table cell is the child at its row.

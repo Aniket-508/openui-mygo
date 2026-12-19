@@ -14,7 +14,7 @@ import (
 var dataViews = map[string]renderer{
 	"Table":         {view: renderTable, project: projectTable},
 	"Col":           {},
-	"TagBlock":      {view: renderTagBlock},
+	"TagBlock":      {view: renderTagBlock, project: projectTags},
 	"Tag":           {view: renderTag},
 	"ListBlock":     {view: renderListBlock},
 	"ListItem":      {project: projectListItem},
@@ -37,11 +37,11 @@ func projectTable(p *projector, e *element, _ string) bool {
 		}
 		rows = len(items)
 	}
-	if !valid || rows == 0 || rows*len(cols) > maxCells {
-		p.reject(e, "Expected non-empty, equal-length Table columns")
+	if !valid || rows == 0 || rows > maxCells/len(cols) {
+		p.reject(e, "Expected non-empty, equal-length Table columns with at most 4096 cells")
 		return false
 	}
-	return true
+	return p.expand(rows * len(cols))
 }
 
 // invalidCell reports a cell that is neither a string, a finite number, a
@@ -60,14 +60,14 @@ func renderTable(c *ui.Context, p Props) {
 	t := c.Theme()
 	cols := p.e.slot("columns")
 	columns := make([]ui.TableColumn, len(cols))
-	cells := make([][]string, len(cols))
+	cells := make([]openuilang.List, len(cols))
 	for i, col := range cols {
 		props := p.child(col)
 		columns[i] = ui.TableColumn{ID: col.key, Title: props.String("label"), MinWidth: t.Space(22)}
 		if props.String("type") == "number" {
 			columns[i].Align = ui.End
 		}
-		cells[i] = props.Strings("data")
+		cells[i] = props.Value("data").(openuilang.List)
 	}
 	rows := len(cells[0])
 	// A nil ListState lets MyGo retain the column layout and scroll offsets
@@ -78,15 +78,21 @@ func renderTable(c *ui.Context, p Props) {
 			p.s.render(c, parts[row])
 			return
 		}
-		ui.Text(c, cells[col][row]).SingleLine()
+		ui.Text(c, display(cells[col][row])).SingleLine()
 	})).FillWidth().Height(height+2).Radius(t.Radius).Border(1, t.Border)
+}
+
+func projectTags(p *projector, e *element, _ string) bool {
+	items, _ := (Props{e: e}).Value("tags").(openuilang.List)
+	return p.expand(len(items))
 }
 
 func renderTagBlock(c *ui.Context, p Props) {
 	size := p.String("size")
+	items, _ := p.Value("tags").(openuilang.List)
 	p.place(ui.Row(c.Key(p.Key()))).Wrap().Gap(c.Theme().Space(1.5)).FillWidth().Children(func() {
-		for _, label := range p.Strings("tags") {
-			tag(c, label, size, "neutral")
+		for _, label := range items {
+			tag(c, text(label), size, "neutral")
 		}
 	})
 }
@@ -245,7 +251,7 @@ func (l list) marker(c *ui.Context, p Props, i int) {
 		alt, _ = image.Get("alt")
 	}
 	var frame ui.Element
-	if url := text(src); safeURL(url) {
+	if url := text(src); p.s.allowImage(url) && safeURL(url) {
 		frame = netimage.Image(c, url, netimage.Options{MaxSide: int(3 * side), Placeholder: muted(t)})
 	} else {
 		frame = ui.Box(c).Background(muted(t))
@@ -294,6 +300,10 @@ func (s *Session) followUpItem(c *ui.Context, p Props) {
 // followUp sends a suggestion as the user's next message: the default
 // action, which upstream's FollowUpItem triggers with its text.
 func (s *Session) followUp(message string) {
+	if s.rendering {
+		s.interactions = append(s.interactions, func() { s.followUp(message) })
+		return
+	}
 	if s.phase != Ready {
 		return
 	}

@@ -109,6 +109,8 @@ Keep one `Session` per response. In your host:
 - `s.Push(id, delta)` feeds each UTF-8 chunk after `id := s.Begin()`, and `s.Finish(id)` ends the stream. `s.Replace(source)` renders a complete program in one call.
 - `s.DrainEvents()` returns `@ToAssistant` messages with the form's state, URLs to open and custom actions.
 - `s.Diagnostics()` returns parser, validation and runtime problems for the host to show.
+- `s.Err()` explains a rejected operation. `s.PushBatch(id, deltas...)` applies a frame's decoded deltas in one pass.
+- Images and list thumbnails load only in `Ready`. For untrusted replies, restrict image sources with `s.SetImagePolicy`; `func(string) bool { return false }` blocks all pictures.
 
 The components draw with the theme of the context they render in: apply `openui.Theme` to the window with `c.SetTheme`, to the response's part of it with `ui.Themed`, or start from it and change what you need.
 
@@ -212,7 +214,7 @@ The language itself, parsing, streaming, state, actions, queries and mutations, 
 
 - Call `s.Render(c)` in a MyGo view on the UI thread. The host owns scrolling and any loading or error indicators.
 - Tools are disabled unless the host authorizes them. Name them per kind with `s.ConfigureTools(queries, mutations)`, read proposed calls with `s.DrainTools()`, run them yourself and answer each with `s.CompleteTool(id, result, err)`. Call `s.Tick(time.Now())` from a timer for queries that refresh.
-- Save a response with `s.StoredMessage()` and restore it, edits included, with `s.LoadMessage(raw)`.
+- Save a response with `s.StoredMessage()` and restore it, edits included, with `s.LoadMessage(raw)`. Check for an empty result before overwriting history: `s.Err()` explains failures such as exceeding the 4 MiB storage limit.
 - Apply a model's edit with `s.Update(source)` for a whole program or `s.ApplyPatch(patch)` for the changed statements; typed values and bindings are kept.
 - `s.Bounds(key)` tells where the last render drew a component, by its widget key, to anchor your own interface to it.
 - `go run ./examples/prompt` prints the system prompt for the built-in components, and `go run ./examples/spec` their ordered LibrarySpec. For a library with your own components, call `library.SystemPrompt(openui.PromptOptions{...})` and `library.Spec()`; `PromptOptions` adds the tools a program may call and the edit mode that answers with changed statements only.

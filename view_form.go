@@ -35,6 +35,9 @@ func projectSelect(p *projector, e *element, _ string) bool {
 		value, _ := item.props.Get("value")
 		c.options = append(c.options, text(value))
 	}
+	if value := text(c.value); value != "" && !slices.Contains(c.options, value) {
+		p.stale = append(p.stale, c)
+	}
 	return true
 }
 
@@ -43,7 +46,7 @@ func projectSelect(p *projector, e *element, _ string) bool {
 func projectRadio(p *projector, e *element, form string) bool {
 	projectSelect(p, e, form)
 	c := p.controls[e.key]
-	if def := (Props{e: e}).String("defaultValue"); c.value == nil && def != "" {
+	if def := (Props{e: e}).String("defaultValue"); c.value == nil && def != "" && slices.Contains(c.options, def) {
 		c.value, c.defaulted = openuilang.String(def), true
 	}
 	return true

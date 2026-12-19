@@ -59,8 +59,8 @@ type playground struct {
 
 	// seen is the buffer's version the preview last took; an edit after it
 	// renders at due, once typing settles.
-	seen uint64
-	due  time.Time
+	seen, marked uint64
+	due          time.Time
 
 	event       string // the last host event, as indented JSON
 	diagnostics []openui.Diagnostic
@@ -85,8 +85,13 @@ func newPlayground() *playground {
 // open shows example i, its draft in the editor, and streams it into the
 // preview a line at a time, as a model's reply arrives.
 func (p *playground) open(i int) {
-	p.active = i
-	p.load(p.drafts[i])
+	if i != p.active {
+		if p.active >= 0 && (p.seen != p.code.Buffer.Version() || !p.due.IsZero()) {
+			p.drafts[p.active] = p.code.Buffer.String()
+		}
+		p.active = i
+		p.load(p.drafts[i])
+	}
 	p.stream()
 }
 
@@ -103,9 +108,15 @@ func (p *playground) load(source string) {
 func (p *playground) stream() {
 	p.id = p.session.Begin()
 	p.rest = p.code.Buffer.String()
+	p.drafts[p.active] = p.rest
+	p.seen, p.due = p.code.Buffer.Version(), time.Time{}
 	p.next, p.sent = time.Time{}, 0
 	p.lines = strings.Count(p.rest, "\n") + 1
 	p.event, p.diagnostics = idleEvents, nil
+	p.code.SetDiagnostics(p.seen, nil)
+	if p.rest == "" {
+		p.session.Finish(p.id)
+	}
 }
 
 // render replaces the response with the editor's text at once, keeping what
@@ -182,12 +193,12 @@ func (p *playground) collect() {
 			p.event = string(data)
 		}
 	}
-	if p.rest != "" {
-		// A reference to a statement not streamed yet is no error.
+	if p.rest != "" || !p.due.IsZero() {
+		// Do not attach diagnostics from an earlier program to pending edits.
 		return
 	}
 	issues := p.session.Diagnostics()
-	if equalDiagnostics(issues, p.diagnostics) {
+	if p.marked == p.code.Buffer.Version() && equalDiagnostics(issues, p.diagnostics) {
 		return
 	}
 	p.diagnostics = issues
@@ -208,7 +219,8 @@ func (p *playground) collect() {
 			Message: issues[i].Message, Source: issues[i].Code,
 		})
 	}
-	p.code.SetDiagnostics(buf.Version(), marks)
+	p.marked = buf.Version()
+	p.code.SetDiagnostics(p.marked, marks)
 }
 
 func equalDiagnostics(a, b []openui.Diagnostic) bool {

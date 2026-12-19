@@ -36,22 +36,33 @@ func init() {
 // Render builds the current response in the caller's layout. Call it from a
 // MyGo view; the caller owns scrolling and any loading or error indicators.
 func (s *Session) Render(c *ui.Context) {
+	clear(s.boxes)
+	s.images.beginFrame()
+	defer s.images.endFrame()
 	if s.root == nil {
 		return
 	}
 	if s.boxes == nil {
 		s.boxes = make(map[string]ui.Rect)
 	}
-	clear(s.boxes)
 	// A new response must not inherit the old editor, selection or popup
 	// state, even when the model emits precisely the same component keys.
 	key := struct {
 		session    *Session
 		generation uint64
 	}{s, s.generation}
+	s.rendering = true
 	ui.Column(c.Key(key)).FillWidth().Shrink(0).Children(func() {
 		s.render(c, s.root)
 	})
+	s.rendering = false
+	// A press or edit can remove a later sibling, or even its own field.
+	// Process input in document order only after the last widget was built.
+	for _, act := range s.interactions {
+		act()
+	}
+	clear(s.interactions)
+	s.interactions = s.interactions[:0]
 }
 
 // Bounds returns where the last Render drew the component whose widget key

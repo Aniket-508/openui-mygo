@@ -98,7 +98,19 @@ type ToolRequest struct {
 // earlier response can never match a call of a later one.
 var toolID atomic.Uint64
 
-var errTooManyPending = errors.New("too many pending tool calls")
+var (
+	errTooManyPending = errors.New("too many pending tool calls")
+	errToolLimit      = errors.New("tool result exceeds 1 MiB")
+)
+
+// OperationError explains a rejected host operation. Code is stable; Message
+// is for display. Program problems instead appear in Session.Diagnostics.
+type OperationError struct {
+	Code    string
+	Message string
+}
+
+func (e *OperationError) Error() string { return "openui: " + e.Message }
 
 // tools are the tool names a response may call, per kind.
 type tools struct{ queries, mutations []string }
@@ -131,7 +143,12 @@ type Session struct {
 	// configured applies to the next response; allowed to this one.
 	configured, allowed tools
 	// boxes are where the last Render drew each component, by widget key.
-	boxes map[string]ui.Rect
+	boxes  map[string]ui.Rect
+	images imageState
+	// Widget interactions run in order after traversal, before Render returns.
+	rendering    bool
+	interactions []func()
+	err          error
 }
 
 // Phase reports where the current response is in its lifetime.
@@ -151,6 +168,16 @@ func (s *Session) State() map[string]any {
 // Diagnostics returns the current read-only list, cleared on recovery.
 func (s *Session) Diagnostics() []Diagnostic { return s.issues }
 
+// Err explains the last rejected stream, edit, action, tool completion or
+// storage operation. Read it immediately after a false return or empty
+// StoredMessage. A successful operation clears it.
+func (s *Session) Err() error { return s.err }
+
+func (s *Session) reject(code, message string) bool {
+	s.err = &OperationError{Code: code, Message: message}
+	return false
+}
+
 // DrainEvents returns and clears the events the user's actions produced.
 func (s *Session) DrainEvents() []Event { out := s.events; s.events = nil; return out }
 
@@ -168,20 +195,21 @@ func (s *Session) ConfigureTools(queries, mutations []string) {
 
 // fail ends the response for good: nothing renders and no call can resume.
 func (s *Session) fail(code, message string) bool {
+	s.images.reset()
+	s.stream = nil
 	s.phase, s.root, s.controls, s.fields, s.tools, s.pending, s.runtime = Cancelled, nil, nil, nil, nil, nil, nil
 	s.issues = []Diagnostic{{Source: "runtime", Code: code, Message: message}}
-	return false
+	return s.reject(code, message)
 }
 
-// accept checks text the session is about to parse or store.
-func (s *Session) accept(text string, size int) bool {
-	if !utf8.ValidString(text) {
-		return s.fail("invalid-utf8", "Expected decoded UTF-8 text")
-	}
+func sourceError(text string, size int) *OperationError {
 	if size > maxSource {
-		return s.fail("source-limit", "Program exceeds 1 MiB")
+		return &OperationError{"source-limit", "Program exceeds 1 MiB"}
 	}
-	return true
+	if !utf8.ValidString(text) {
+		return &OperationError{"invalid-utf8", "Expected decoded UTF-8 text"}
+	}
+	return nil
 }
 
 // Begin clears prior state, events and pending tool calls and returns the
@@ -192,27 +220,50 @@ func (s *Session) Begin() uint64 {
 		// A zero Session renders the built-in components.
 		cat = defaultCatalog()
 	}
+	s.images.reset()
 	*s = Session{
 		cat: cat, phase: Streaming, generation: s.generation + 1,
 		stream: openuilang.NewStream(cat.parser), runtime: openuilang.NewRuntime(cat.parser),
 		tabs: make(map[string]string), pending: make(map[uint64]uint64),
 		configured: s.configured, allowed: s.configured,
+		images: imageState{policy: s.images.policy},
 	}
 	return s.generation
 }
 
+func (s *Session) currentStream(id uint64) bool {
+	if s.generation != id {
+		return s.reject("stale-stream", "Stream was replaced")
+	}
+	if s.phase != Streaming {
+		return s.reject("not-streaming", "No stream in progress")
+	}
+	s.err = nil
+	return true
+}
+
 // Push accepts a decoded UTF-8 delta, not an accumulated snapshot.
 func (s *Session) Push(id uint64, delta string) bool {
-	if s.phase != Streaming || s.generation != id {
+	return s.PushBatch(id, delta)
+}
+
+// PushBatch accepts a frame's decoded UTF-8 deltas together. It parses,
+// evaluates and projects only the resulting prefix, not intermediate states.
+func (s *Session) PushBatch(id uint64, deltas ...string) bool {
+	if !s.currentStream(id) {
 		return false
 	}
-	if delta == "" {
+	size := len(s.source)
+	for _, delta := range deltas {
+		size += len(delta)
+		if err := sourceError(delta, size); err != nil {
+			return s.fail(err.Code, err.Message)
+		}
+	}
+	if size == len(s.source) {
 		return true
 	}
-	if !s.accept(delta, len(s.source)+len(delta)) {
-		return false
-	}
-	program := s.stream.Push(delta)
+	program := s.stream.Push(strings.Join(deltas, ""))
 	s.source = s.stream.Text()
 	s.apply(s.runtime.SetProgram(program, true))
 	s.refresh()
@@ -222,11 +273,12 @@ func (s *Session) Push(id uint64, delta string) bool {
 // Finish ends the stream: the program is checked, buttons become active
 // and queries run.
 func (s *Session) Finish(id uint64) bool {
-	if s.phase != Streaming || s.generation != id {
+	if !s.currentStream(id) {
 		return false
 	}
 	s.phase = Ready
 	p := s.stream.End()
+	s.stream = nil
 	s.mutations = p.Mutations()
 	s.apply(s.runtime.SetProgram(p, false))
 	s.apply(s.runtime.EndStream())
@@ -236,10 +288,11 @@ func (s *Session) Finish(id uint64) bool {
 
 // Cancel interrupts the stream, leaving what arrived on screen, read-only.
 func (s *Session) Cancel(id uint64) bool {
-	if s.phase != Streaming || s.generation != id {
+	if !s.currentStream(id) {
 		return false
 	}
 	s.phase = Cancelled
+	s.stream = nil
 	return true
 }
 
@@ -247,7 +300,11 @@ func (s *Session) Cancel(id uint64) bool {
 // consult Diagnostics for recoverable problems in the program.
 func (s *Session) Replace(source string) bool {
 	s.Begin()
-	return s.mount(source)
+	if err := sourceError(source, len(source)); err != nil {
+		return s.fail(err.Code, err.Message)
+	}
+	s.mount(source)
+	return true
 }
 
 // Update replaces the same complete program, keeping edits and bindings.
@@ -255,33 +312,39 @@ func (s *Session) Replace(source string) bool {
 // statement another meaning, so an old result must not land in it.
 func (s *Session) Update(source string) bool {
 	if s.phase != Ready {
-		return false
+		return s.reject("not-ready", "Only a finished response can be updated")
 	}
+	if err := sourceError(source, len(source)); err != nil {
+		return s.reject(err.Code, err.Message)
+	}
+	s.err = nil
+	s.images.reset()
 	state, _ := s.runtime.Snapshot()
 	s.runtime = openuilang.NewRuntime(s.cat.parser)
 	s.pending, s.tools, s.actionIssue = make(map[uint64]uint64), nil, nil
 	s.apply(s.runtime.Restore(state, nil))
-	return s.mount(source)
+	s.mount(source)
+	return true
 }
 
-// mount runs a complete program on the current runtime.
-func (s *Session) mount(source string) bool {
-	if !s.accept(source, len(source)) {
-		return false
-	}
+// mount runs a checked, complete source on the current runtime.
+func (s *Session) mount(source string) {
+	s.stream = nil
 	s.phase, s.source = Ready, source
 	p := openuilang.Parse(source, s.cat.parser)
 	s.mutations = p.Mutations()
 	s.apply(s.runtime.SetProgram(p, false))
 	s.apply(s.runtime.EndStream())
 	s.refresh()
-	return true
 }
 
 // ApplyPatch merges a completed OpenUI edit by statement name.
 func (s *Session) ApplyPatch(patch string) bool {
-	if s.phase != Ready || len(patch) > maxSource || !utf8.ValidString(patch) {
-		return false
+	if s.phase != Ready {
+		return s.reject("not-ready", "Only a finished response can be patched")
+	}
+	if err := sourceError(patch, len(patch)); err != nil {
+		return s.reject(err.Code, err.Message)
 	}
 	return s.Update(openuilang.Merge(s.source, patch))
 }
@@ -353,10 +416,15 @@ func safeURL(raw string) bool {
 // refresh projects the runtime's tree for the widgets and, once the stream
 // has finished, collects the diagnostics.
 func (s *Session) refresh() {
-	tree, _ := s.runtime.Tree()
-	p := newProjector(s.runtime, s.cat, s.mutations)
-	s.root = p.project(tree, s.cat.content, "", make(map[string]int), "", 0)
-	s.controls, s.fields = p.controls, p.fields
+	p := s.project()
+	// Incomplete streams may still supply the selected option. For a
+	// complete reply, clear removed choices before validation or submission.
+	if s.phase == Ready && len(p.stale) > 0 {
+		for _, field := range p.stale {
+			s.store(field, openuilang.String(""))
+		}
+		p = s.project()
+	}
 	if s.phase != Ready {
 		// Problems mid-stream are about text still to come.
 		s.issues = nil
@@ -376,7 +444,7 @@ func (s *Session) refresh() {
 	if p.limited {
 		issues = append(issues, Diagnostic{
 			Source: "runtime", Code: "component-limit",
-			Message: "Program exceeds 4096 components or 64 levels; the rest is not shown",
+			Message: "Program exceeds 4096 components, 4096 expanded items or 64 levels; excess content is hidden",
 		})
 	}
 	if s.root == nil && len(issues) == 0 {
@@ -388,32 +456,49 @@ func (s *Session) refresh() {
 	s.issues = issues
 }
 
+func (s *Session) project() *projector {
+	tree, _ := s.runtime.Tree()
+	p := newProjector(s.runtime, s.cat, s.mutations)
+	s.root = p.project(tree, s.cat.content, "", make(map[string]int), "", 0)
+	s.controls, s.fields = p.controls, p.fields
+	return p
+}
+
 // Edit changes the first text, select or radio field with this OpenUI
 // statement ID.
 func (s *Session) Edit(statement, value string) bool {
 	e := s.root.find(statement)
-	return e != nil && s.edit(e.key, value)
+	if e == nil || !s.edit(e.key, value) {
+		return s.reject("invalid-edit", "Field is unavailable or does not accept this value")
+	}
+	s.err = nil
+	return true
 }
 
 // SetChecked checks or unchecks the item named item of the first
 // CheckBoxGroup or SwitchGroup with this OpenUI statement ID.
 func (s *Session) SetChecked(statement, item string, checked bool) bool {
 	e := s.root.find(statement)
-	return e != nil && s.check(e.key, item, checked)
+	if e == nil || !s.check(e.key, item, checked) {
+		return s.reject("invalid-item", "Toggle or item is unavailable")
+	}
+	s.err = nil
+	return true
 }
 
 // Press activates the first button with this statement ID. A handled press
 // can fail validation without emitting an event.
 func (s *Session) Press(statement string) bool {
 	e := s.root.find(statement)
-	if e == nil || s.phase != Ready {
-		return false
+	if s.phase != Ready {
+		return s.reject("not-ready", "Only a finished response can act")
 	}
-	if c := s.controls[e.key]; c == nil || c.plan == nil {
-		return false
+	if e == nil || s.controls[e.key] == nil || s.controls[e.key].plan == nil {
+		return s.reject("invalid-action", "No action for this statement")
 	}
+	s.err = nil
 	s.press(e.key)
-	return s.phase == Ready
+	return true
 }
 
 // edit writes a text or choice field. A choice, such as a Select or a
@@ -425,6 +510,10 @@ func (s *Session) edit(key, value string) bool {
 	c := s.controls[key]
 	if c == nil || c.plan != nil || c.toggles || (c.options != nil && !slices.Contains(c.options, value)) {
 		return false
+	}
+	if s.rendering {
+		s.interactions = append(s.interactions, func() { s.edit(key, value) })
+		return true
 	}
 	s.store(c, openuilang.String(value))
 	s.refresh()
@@ -441,6 +530,10 @@ func (s *Session) check(key, item string, on bool) bool {
 	c := s.controls[key]
 	if c == nil || !c.toggles || !slices.Contains(c.options, item) {
 		return false
+	}
+	if s.rendering {
+		s.interactions = append(s.interactions, func() { s.check(key, item, on) })
+		return true
 	}
 	// The projection built the record for this control alone; the runtime
 	// keeps the clone as it is.
@@ -464,6 +557,10 @@ func (s *Session) store(c *control, v openuilang.Value) {
 // press runs a button's action. A submit button checks its form first and,
 // when a field fails, focuses the first such field instead of acting.
 func (s *Session) press(key string) {
+	if s.rendering {
+		s.interactions = append(s.interactions, func() { s.press(key) })
+		return
+	}
 	c := s.controls[key]
 	if s.phase != Ready || c == nil || c.plan == nil {
 		return
@@ -498,23 +595,24 @@ func (s *Session) fieldKey(form, name string) string {
 }
 
 // CompleteTool resumes an authorized call. Stale and duplicate replies are
-// rejected. A failed mutation stops the remainder of its action plan.
+// rejected. An invalid or oversized result completes the call as a failure,
+// reported in Diagnostics. A failed mutation stops its action plan.
 func (s *Session) CompleteTool(id uint64, result any, failure error) bool {
-	if s.phase != Ready {
-		return false
-	}
 	fetch, ok := s.pending[id]
 	if !ok {
-		return false
+		return s.reject("stale-tool", "Tool call is no longer pending")
 	}
+	s.err = nil
 	var value openuilang.Value
 	if failure == nil {
 		data, err := json.Marshal(result)
-		if err != nil || len(data) > maxSource {
-			return false
-		}
-		if value, err = openuilang.ParseJSON(data); err != nil {
-			return false
+		switch {
+		case err != nil:
+			failure = err
+		case len(data) > maxSource:
+			failure = errToolLimit
+		default:
+			value, failure = openuilang.ParseJSON(data)
 		}
 	}
 	delete(s.pending, id)
@@ -540,8 +638,10 @@ func (s *Session) Tick(now time.Time) {
 }
 
 // StoredMessage includes local field values. Treat the result as private.
+// An empty result indicates a failure; check Err before replacing stored history.
 func (s *Session) StoredMessage() string {
 	if s.runtime == nil || s.phase == Idle {
+		s.reject("no-response", "No response to save")
 		return ""
 	}
 	// Only what the user or an action changed: declared defaults come from
@@ -549,10 +649,16 @@ func (s *Session) StoredMessage() string {
 	state, _ := s.runtime.Snapshot()
 	attributes := openuilang.NewMap(1)
 	attributes.Set("library", openuilang.String(libraryID+"@"+s.cat.version))
-	return openuilang.WriteMessage(openuilang.Message{
+	raw := openuilang.WriteMessage(openuilang.Message{
 		Content: s.source, Context: state,
 		Attributes: attributes, End: s.phase == Ready,
 	})
+	if len(raw) > maxMessage {
+		s.reject("message-limit", "Stored response exceeds 4 MiB")
+		return ""
+	}
+	s.err = nil
+	return raw
 }
 
 // LoadMessage restores compatible history. Interrupted messages render inertly.
@@ -571,7 +677,11 @@ func (s *Session) LoadMessage(raw string) bool {
 		s.apply(s.runtime.Restore(state, nil))
 	}
 	if m.End || !strings.Contains(raw, openuilang.MessagePrefix+"content") {
-		return s.mount(m.Content)
+		if err := sourceError(m.Content, len(m.Content)); err != nil {
+			return s.fail(err.Code, err.Message)
+		}
+		s.mount(m.Content)
+		return true
 	}
 	return s.Push(id, m.Content) && s.Cancel(id)
 }

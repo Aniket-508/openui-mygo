@@ -125,7 +125,7 @@ func parseSnap(value string) (snap, error) {
 		return snap{path: value, at: -1}, nil
 	}
 	seconds, err := strconv.ParseFloat(at, 64)
-	if err != nil || seconds < 0 {
+	if err != nil || !(seconds >= 0) || math.IsInf(seconds, 1) {
 		return snap{}, fmt.Errorf("snap %q is not path=seconds", value)
 	}
 	return snap{path: path, at: seconds}, nil
@@ -133,15 +133,17 @@ func parseSnap(value string) (snap, error) {
 
 // options are the recorder's flags.
 type options struct {
-	script     string
-	size       size
-	scale      float64
-	fps        int
-	duration   float64
-	pointer    bool
-	video, gif string
-	gifSeconds float64
-	snaps      []snap
+	script        string
+	size          size
+	scale         float64
+	fps           int
+	from          float64
+	duration      float64
+	first, frames int
+	pointer       bool
+	video, gif    string
+	gifSeconds    float64
+	snaps         []snap
 }
 
 // The headless surface has no system cursor. Draw the pointer at the actual
@@ -177,21 +179,39 @@ func (a *chat) box(key string) (ui.Rect, bool) {
 // glide is how many frames the pointer takes to reach what it taps.
 const glide = 9
 
+func (o options) at(seconds float64) int { return int(seconds*float64(o.fps) + .5) }
+
+// prepare resolves the exclusive end before opening output files or FFmpeg.
+func (o *options) prepare(steps []step) error {
+	if o.duration == 0 && len(steps) > 0 {
+		o.duration = steps[len(steps)-1].end() + 1
+	}
+	if o.fps <= 0 || !(o.from >= 0 && o.from < o.duration) || math.IsInf(o.duration, 1) {
+		return fmt.Errorf("need positive -fps and 0 <= -from < script end (got %d, %g, %g)", o.fps, o.from, o.duration)
+	}
+	o.frames = int(math.Ceil(o.duration * float64(o.fps)))
+	o.first = o.at(o.from)
+	if o.first < 0 || o.first >= o.frames || int64(o.frames) > math.MaxInt64/int64(time.Second) {
+		return fmt.Errorf("invalid or empty frame range [%g, %g) at %d fps", o.from, o.duration, o.fps)
+	}
+	for _, s := range o.snaps {
+		if s.at < 0 || s.at >= o.duration || o.at(s.at) >= o.frames {
+			return fmt.Errorf("-snap %s needs a time within the script, as path=seconds", s.path)
+		}
+	}
+	return nil
+}
+
 // play runs the script through a headless tester for o.duration seconds,
-// handing each frame to frame when it is set and writing o.snaps on the
-// way. A step whose key shows nothing fails it.
+// handing each frame from o.from on to frame when it is set and writing
+// o.snaps on the way. A step whose key shows nothing fails it.
 func (a *chat) play(steps []step, o options, frame func(*image.RGBA) error) error {
 	p := pointer{x: float32(o.size.w) * .38, y: float32(o.size.h) * .32}
 	tt := ui.NewTesterWith(func(c *ui.Context) {
 		ui.Box(c).Fill().DrawOver(p.draw).Children(func() { a.view(c) })
 	}, o.size.w, o.size.h, ui.TesterOptions{Now: time.Unix(1, 0)})
 	tt.SetScale(float32(o.scale))
-	duration := o.duration
-	if duration == 0 && len(steps) > 0 {
-		duration = steps[len(steps)-1].end() + 1
-	}
-	frames := int(math.Ceil(duration * float64(o.fps)))
-	at := func(seconds float64) int { return int(seconds*float64(o.fps) + .5) }
+	at := o.at
 	start := tt.Now()
 	snaps := o.snaps
 	next := 0
@@ -203,7 +223,7 @@ func (a *chat) play(steps []step, o options, frame func(*image.RGBA) error) erro
 	var typing *step
 	var text []rune
 	var typed, releaseAt int
-	for n := range frames {
+	for n := range o.frames {
 		tt.Advance(start.Add(time.Second * time.Duration(n) / time.Duration(o.fps)).Sub(tt.Now()))
 		if p.pressed && n == releaseAt {
 			p.pressed = false
@@ -262,18 +282,11 @@ func (a *chat) play(steps []step, o options, frame func(*image.RGBA) error) erro
 			tt.Frame()
 			snaps = snaps[1:]
 		}
-		if frame != nil {
+		if frame != nil && n >= o.first {
 			if err := frame(tt.Image()); err != nil {
 				return err
 			}
 		}
-	}
-	// A wait at the very end holds the recording until it ends.
-	if next < len(steps) && (steps[next].Type != "wait" || steps[next].T > duration) {
-		return fmt.Errorf("the recording ends at %.2fs, before the step at %.2fs", duration, steps[next].T)
-	}
-	if len(snaps) > 0 {
-		return fmt.Errorf("the recording ends at %.2fs, before the snap at %.2fs", duration, snaps[0].at)
 	}
 	return nil
 }
@@ -286,10 +299,8 @@ func (a *chat) record(o options) error {
 	if err != nil {
 		return err
 	}
-	for i := range o.snaps {
-		if o.snaps[i].at < 0 {
-			return fmt.Errorf("-snap %s needs a time with -script, as path=seconds", o.snaps[i].path)
-		}
+	if err := o.prepare(steps); err != nil {
+		return err
 	}
 	var done []func() error
 	commit := func(tmp, dst string) { done = append(done, func() error { return os.Rename(tmp, dst) }) }

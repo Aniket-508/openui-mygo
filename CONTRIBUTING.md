@@ -119,11 +119,15 @@ go run ./examples/chat \
 ```
 
 `-gif` keeps the first `-gif-seconds` (7.6) of the video, the Orders
-sequence. `-snap path=seconds` writes a PNG at that moment without the
-pointer; without `-script`, `-snap path` writes the completed Orders reply
-alone. `-logo dir` renders `logo-light.png` and `logo-dark.png` from
-`examples/chat/mark.svg`, which the demo's header shows too. `-dark` records the
-chat panel dark.
+sequence. `-from seconds` starts the video later in the script, which still
+plays from the beginning, to record one part of a long script.
+`-duration` is the exclusive end on the script clock, not the clip length:
+`-from 10 -duration 15` records five seconds. Omit `-duration` to end one
+second after the final step. A range must contain at least one video frame.
+`-snap path=seconds` writes a PNG at that moment without the pointer; without
+`-script`, `-snap path` writes the completed Orders reply alone. `-logo dir`
+renders `logo-light.png` and `logo-dark.png` from `examples/chat/mark.svg`,
+which the demo's header shows too. `-dark` records the chat panel dark.
 
 They are drawn with the system's fonts, so a recording on another OS changes
 every file: record on macOS, as the committed files were, to keep the diff to
