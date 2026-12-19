@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	_ "embed"
 	"math"
 	"strings"
@@ -9,14 +10,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// markSVG is the OpenUI for MyGo mark: a card of generated interface, drawn
-// in currentColor so that it takes the colour of the text around it. The
-// header shows it and -logo renders media/logo-*.png from it.
+// markSVG is OpenUI's dog, cut from the official wordmark (MIT): its outline
+// is currentColor, taking the colour of the text around it, and its face is
+// paper white. The header shows it and -logo renders media/logo-*.png from it.
 //
 //go:embed mark.svg
 var markSVG []byte
 
 var mark = ui.MustParseSVG(markSVG)
+
+// markAspect is the mark's width over its height, from its viewBox.
+const markAspect = 206.0 / 166
+
+// markOn returns the mark with its face filled with paper: the page colour,
+// so that the dog reads the same on light and dark pages.
+func markOn(paper string) *ui.SVG {
+	return ui.MustParseSVG(bytes.ReplaceAll(markSVG, []byte(`fill="#fff"`), []byte(`fill="`+paper+`"`)))
+}
 
 // view draws the chat panel in the components' own theme beside the
 // inspector, which is always dark.
@@ -62,7 +72,7 @@ func shadowXS(c *ui.Context, e ui.Element) ui.Element {
 func avatar(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Size(32, 32).Shrink(0).Center().Radius(16).Background(t.Background).Border(1, t.Border).Children(func() {
-		ui.Icon(c, mark).Size(18, 18).TextColor(t.Text)
+		ui.Image(c, mark).Size(18*markAspect, 18).TextColor(t.Text)
 	})
 }
 
@@ -71,7 +81,7 @@ func (a *chat) header(c *ui.Context) {
 	ui.Row(c).Height(76).Shrink(0).PaddingX(26).Gap(10).Justify(ui.SpaceBetween).
 		Background(t.Background).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Row(c).Gap(10).Children(func() {
-			ui.Icon(c, mark).Size(30, 30).TextColor(t.Text)
+			ui.Image(c, mark).Size(30*markAspect, 30).TextColor(t.Text)
 			ui.Text(c, "OpenUI for MyGo").FontSize(17).FontWeight(600).TextColor(t.Text)
 		})
 		index := 0
