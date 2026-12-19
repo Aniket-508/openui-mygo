@@ -10,6 +10,7 @@ type element struct {
 	comp                 *component
 	props                *openuilang.Map
 	slots                []slot
+	chart                *chartCache
 }
 
 // A slot is a child slot's projected children, in order. An open slot keeps

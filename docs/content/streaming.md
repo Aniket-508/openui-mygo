@@ -36,7 +36,7 @@ func stream(win *mygo.Window, session *openui.Session, id uint64, deltas <-chan 
 }
 ```
 
-Batch tokens if they come faster than frames: one push per frame is enough.
+If tokens arrive faster than frames, collect the decoded deltas for one frame and call `s.PushBatch(id, deltas...)` on the UI thread. It renders the combined prefix once. Each delta must be valid UTF-8; a bad batch cancels the stream without applying a partial batch. `s.Err()` explains a rejected push.
 
 ## Stable keys
 

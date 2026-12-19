@@ -42,8 +42,9 @@ func projectSeries(p *projector, e *element, _ string) bool {
 	}
 	if !valid {
 		p.reject(e, "Expected one finite number or null per "+e.kind+" label")
+		return false
 	}
-	return valid
+	return p.expand(len(names) * len(series))
 }
 
 // projectPie accepts a pie with one finite, non-negative value per string
@@ -61,8 +62,9 @@ func projectPie(p *projector, e *element, _ string) bool {
 		})
 	if !valid {
 		p.reject(e, "Expected one non-negative number per PieChart label")
+		return false
 	}
-	return valid
+	return p.expand(len(names))
 }
 
 func notString(v openuilang.Value) bool {
@@ -86,6 +88,29 @@ func palette(t *ui.Theme, n int) []ui.Color {
 	return colors
 }
 
+// The projection owns the data; only theme inputs change between renders.
+// Pixel placement, hover and the viewport still belong to the current frame.
+type chartStyle struct {
+	text, background ui.Color
+	font             string
+	size, spacing    float32
+}
+
+type chartCache struct {
+	style  chartStyle
+	colors []ui.Color
+	plot   *plot
+	pie    *pieData
+}
+
+func (p Props) chartFor(t *ui.Theme) *chartCache {
+	style := chartStyle{t.Text, t.Background, t.Font, t.FontSize, t.Spacing}
+	if p.e.chart == nil || p.e.chart.style != style {
+		p.e.chart = &chartCache{style: style}
+	}
+	return p.e.chart
+}
+
 // A plot is a bar or line chart's data read from its props.
 type plot struct {
 	labels     []string
@@ -95,15 +120,21 @@ type plot struct {
 	stacked    bool
 	// line joins the values of each series with curve rather than
 	// drawing bars.
-	line  bool
-	curve chart.Curve
+	line                                bool
+	curve                               chart.Curve
+	height, plotHeight, minWidth, right float32
+	axes                                chart.Axes
+	bands                               chart.Band
+	numbers                             []chart.Tick
+	scaleY                              chart.Linear
+	unit                                float64
+	xs                                  []float32
+	ys                                  [][]float32
+	marks                               [][]string
 }
 
-// renderCartesian draws a bar or line chart: the series' legend above
-// the plot, and the axis titles around it.
-func renderCartesian(c *ui.Context, p Props) {
-	t := c.Theme()
-	d := plot{
+func preparePlot(c *ui.Context, p Props) *plot {
+	d := &plot{
 		labels: p.Strings("labels"), horizontal: p.e.kind == "HorizontalBarChart",
 		line: p.e.kind == "LineChart",
 	}
@@ -126,8 +157,32 @@ func renderCartesian(c *ui.Context, p Props) {
 	if height == 0 {
 		height = 200
 	}
-	height = min(800, max(80, height))
-	colors := palette(t, len(d.names))
+	d.height = min(800, max(80, height))
+	d.measure(c)
+	d.marks = make([][]string, len(d.names))
+	for j, values := range d.values {
+		d.marks[j] = make([]string, len(values))
+		for i, v := range values {
+			if !math.IsNaN(v) {
+				d.marks[j][i] = fmt.Sprintf("%s, %s: %g", d.names[j], d.labels[i], v)
+			}
+		}
+	}
+	if d.line {
+		d.prepareLines()
+	}
+	return d
+}
+
+// renderCartesian draws the legend above the plot and the axis titles around it.
+func renderCartesian(c *ui.Context, p Props) {
+	t := c.Theme()
+	cache := p.chartFor(t)
+	if cache.plot == nil {
+		cache.plot = preparePlot(c, p)
+		cache.colors = palette(t, len(cache.plot.names))
+	}
+	d, colors := cache.plot, cache.colors
 	p.place(ui.Column(c.Key(p.Key()))).FillWidth().Gap(t.Space(2)).Children(func() {
 		ui.Row(c).Wrap().Gap(t.Space(3)).Children(func() {
 			for i, name := range d.names {
@@ -140,7 +195,7 @@ func renderCartesian(c *ui.Context, p Props) {
 		if y := p.String("yLabel"); y != "" {
 			ui.Text(c, y).TextColor(t.TextMuted).FontSize(t.FontSize * .875)
 		}
-		d.draw(c, height, colors)
+		d.draw(c, colors)
 		if x := p.String("xLabel"); x != "" {
 			ui.Text(c, x).TextColor(t.TextMuted).FontSize(t.FontSize * .875).TextAlign(ui.Center)
 		}
@@ -203,8 +258,9 @@ func (d *plot) scale(ticks int) (chart.Linear, float64) {
 	return scale, unit
 }
 
-func (d *plot) draw(c *ui.Context, height float32, colors []ui.Color) {
+func (d *plot) measure(c *ui.Context) {
 	t := c.Theme()
+	height := d.height
 	font := t.FontSize * .8
 	count := 4
 	if !d.horizontal {
@@ -225,9 +281,6 @@ func (d *plot) draw(c *ui.Context, height float32, colors []ui.Color) {
 		}
 		axes.Left, axes.Bottom = categories, numbers
 	}
-	axes.Label = func(_ chart.Side, tick chart.Tick) {
-		ui.Text(c, tick.Label).NoWrap().Shrink(0).FontSize(font).TextColor(t.TextMuted)
-	}
 
 	// Keep labels and grouped marks readable in a narrow host. A plot fits
 	// the viewport until the ticks or marks need more room, then scrolls.
@@ -242,7 +295,7 @@ func (d *plot) draw(c *ui.Context, height float32, colors []ui.Color) {
 	left, bottom := widest(axes.Left), widest(axes.Bottom)
 	group := t.Space(2)
 	if !d.stacked && !d.line {
-		group *= float32(len(colors))
+		group *= float32(len(d.names))
 	}
 	minWidth := left + t.Space(3) + max(bottom+t.Space(2), group)*float32(len(categories))
 	plotHeight := height
@@ -252,20 +305,32 @@ func (d *plot) draw(c *ui.Context, height float32, colors []ui.Color) {
 		minWidth = left + t.Space(3) + (bottom+t.Space(3))*float32(len(numbers))
 		plotHeight = max(height, 3*font+max(2*font, group)*float32(len(categories)))
 	}
+	d.axes, d.bands, d.numbers = axes, bands, numbers
+	d.scaleY, d.unit = scale, unit
+	d.minWidth, d.plotHeight, d.right = minWidth, plotHeight, right
+}
+
+func (d *plot) draw(c *ui.Context, colors []ui.Color) {
+	t := c.Theme()
+	font := t.FontSize * .8
+	axes := d.axes
+	axes.Label = func(_ chart.Side, tick chart.Tick) {
+		ui.Text(c, tick.Label).NoWrap().Shrink(0).FontSize(font).TextColor(t.TextMuted)
+	}
 	name := "Bar chart"
 	if d.line {
 		name = "Line chart"
 	}
 	// Percentages in the scroll direction resolve against unconstrained
 	// content, not the viewport. Size the plot to the measured viewport.
-	viewport := ui.ScrollBoth(c).FillWidth().Height(height)
+	viewport := ui.ScrollBoth(c).FillWidth().Height(d.height)
 	width := viewport.LayoutBounds().W
 	if width == 0 {
 		c.Invalidate()
 	}
 	viewport.Children(func() {
 		chart.Plot(c, axes, func(area ui.Element) {
-			for _, tick := range numbers {
+			for _, tick := range d.numbers {
 				color := t.Border
 				if tick.Value == 0 {
 					color = t.TextMuted
@@ -277,12 +342,12 @@ func (d *plot) draw(c *ui.Context, height float32, colors []ui.Color) {
 				}
 			}
 			if d.line {
-				d.lines(c, area, bands, scale, unit, colors)
+				d.lines(c, area, colors)
 			} else {
-				d.bars(c, bands, scale, unit, colors)
+				d.bars(c, d.bands, d.scaleY, d.unit, colors)
 			}
-		}).Width(max(width, minWidth)).Height(plotHeight).Shrink(0).Gap(t.Space(1.5)).
-			Padding(font, right, t.Space(1), 0).Role(ui.RoleGroup).Label(name)
+		}).Width(max(width, d.minWidth)).Height(d.plotHeight).Shrink(0).Gap(t.Space(1.5)).
+			Padding(font, d.right, t.Space(1), 0).Role(ui.RoleGroup).Label(name)
 	})
 }
 
@@ -293,7 +358,7 @@ func (d *plot) bars(c *ui.Context, bands chart.Band, scale chart.Linear, unit fl
 	if !d.stacked {
 		step /= float32(len(colors))
 	}
-	for i, label := range d.labels {
+	for i := range d.labels {
 		var up, down float64
 		for j, values := range d.values {
 			v := values[i]
@@ -315,18 +380,14 @@ func (d *plot) bars(c *ui.Context, bands chart.Band, scale chart.Linear, unit fl
 			if d.horizontal {
 				x, y = y, chart.Span{Lo: 1 - x.Hi, Hi: 1 - x.Lo}
 			}
-			text := fmt.Sprintf("%s, %s: %g", d.names[j], label, v)
+			text := d.marks[j][i]
 			chart.Rect(c, x, y).Background(colors[j]).Radius(2).Role(ui.RoleImage).Label(text).Tooltip(text)
 		}
 	}
 }
 
-// lines draws each series as a line through its values at the middles of
-// the labels' bands, broken where a value is missing, with a dot on each
-// value so that one between two gaps still shows. The pointer and the
-// arrow keys choose a label, whose values show in a card by its rule.
-func (d *plot) lines(c *ui.Context, area ui.Element, bands chart.Band, scale chart.Linear, unit float64, colors []ui.Color) {
-	t := c.Theme()
+func (d *plot) prepareLines() {
+	bands, scale, unit := d.bands, d.scaleY, d.unit
 	xs := make([]float32, len(d.labels))
 	for i := range xs {
 		xs[i] = bands.At(i)
@@ -341,6 +402,13 @@ func (d *plot) lines(c *ui.Context, area ui.Element, bands chart.Band, scale cha
 			}
 		}
 	}
+	d.xs, d.ys = xs, ys
+}
+
+// lines leaves gaps for missing points. The rule and tooltip follow input.
+func (d *plot) lines(c *ui.Context, area ui.Element, colors []ui.Color) {
+	t := c.Theme()
+	xs, ys := d.xs, d.ys
 	reading := func(j, i int) string {
 		return d.names[j] + " " + strconv.FormatFloat(d.values[j][i], 'g', -1, 64)
 	}
@@ -375,7 +443,7 @@ func (d *plot) lines(c *ui.Context, area ui.Element, bands chart.Band, scale cha
 				size = t.Space(2.5)
 			}
 			chart.Point(c, xs[i], ys[j][i], size, size).Radius(size / 2).Background(colors[j]).
-				Role(ui.RoleImage).Label(fmt.Sprintf("%s, %s: %g", d.names[j], d.labels[i], v))
+				Role(ui.RoleImage).Label(d.marks[j][i])
 		}
 	}
 	if chosen < 0 {
@@ -404,20 +472,17 @@ func (d *plot) lines(c *ui.Context, area ui.Element, bands chart.Band, scale cha
 	})
 }
 
-// renderPieChart draws the slices clockwise from twelve o'clock, or across
-// the top half from nine to three o'clock when semicircular, beside a
-// legend of each label's value and share. The slice or legend row under
-// the pointer stands out.
-func renderPieChart(c *ui.Context, p Props) {
-	t := c.Theme()
+type pieData struct {
+	labels, printed, summary, shares []string
+	description                      string
+	slices                           []chart.Slice
+	turn                             chart.Slice
+	empty                            bool
+}
+
+func preparePie(p Props) *pieData {
 	labels, values, printed := p.Strings("labels"), p.Numbers("values"), p.Strings("values")
-	colors := palette(t, len(values))
 	semi := p.String("appearance") == "semiCircular"
-	outer := t.Space(22)
-	var inner float32
-	if p.String("variant") == "donut" {
-		inner = outer * .6
-	}
 	var total float64
 	positive := 0
 	for _, v := range values {
@@ -439,21 +504,45 @@ func renderPieChart(c *ui.Context, p Props) {
 		}
 	}
 	summary := make([]string, len(labels))
+	shares := make([]string, len(labels))
 	for i := range labels {
 		summary[i] = labels[i] + ": " + printed[i]
+		if total > 0 {
+			shares[i] = strconv.FormatFloat(values[i]/total*100, 'g', 3, 64) + "%"
+		}
+	}
+	return &pieData{
+		labels: labels, printed: printed, summary: summary, shares: shares,
+		description: strings.Join(summary, ", "), slices: pie, turn: turn, empty: total == 0,
+	}
+}
+
+func renderPieChart(c *ui.Context, p Props) {
+	t := c.Theme()
+	cache := p.chartFor(t)
+	if cache.pie == nil {
+		cache.pie = preparePie(p)
+		cache.colors = palette(t, len(cache.pie.labels))
+	}
+	d, colors := cache.pie, cache.colors
+	pie := d.slices
+	outer := t.Space(22)
+	var inner float32
+	if p.String("variant") == "donut" {
+		inner = outer * .6
 	}
 	height := 2 * outer
-	if semi {
+	if p.String("appearance") == "semiCircular" {
 		height = outer
 	}
 	p.place(ui.Row(c.Key(p.Key()))).FillWidth().Wrap().AlignItems(ui.Center).Gap(t.Space(6)).Children(func() {
-		ring := ui.Box(c).Size(2*outer, height).Shrink(0).Role(ui.RoleImage).Label(strings.Join(summary, ", "))
+		ring := ui.Box(c).Size(2*outer, height).Shrink(0).Role(ui.RoleImage).Label(d.description)
 		hover := -1
 		if x, y, over := ring.PointerPosition(); over {
 			hover = sliceAt(pie, x-outer, y-outer, inner, outer)
 		}
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(t.Space(40)).Gap(t.Space(.5)).Children(func() {
-			for i, label := range labels {
+			for i, label := range d.labels {
 				row := ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).
 					Padding(t.Space(1), t.Space(2)).Radius(t.Radius)
 				if row.Hovered() {
@@ -465,22 +554,21 @@ func renderPieChart(c *ui.Context, p Props) {
 				row.Children(func() {
 					swatch(c, colors[i])
 					ui.Text(c, label).Grow(1).Shrink(1).MinWidth(0)
-					ui.Text(c, printed[i]).NoWrap().FontWeight(500)
-					if total > 0 {
-						share := strconv.FormatFloat(values[i]/total*100, 'g', 3, 64) + "%"
+					ui.Text(c, d.printed[i]).NoWrap().FontWeight(500)
+					if share := d.shares[i]; share != "" {
 						ui.Text(c, share).NoWrap().TextColor(t.TextMuted).FontSize(t.FontSize * .875)
 					}
 				})
 			}
 		})
 		if hover >= 0 {
-			ring.Tooltip(summary[hover])
+			ring.Tooltip(d.summary[hover])
 		}
 		ring.Draw(func(painter *ui.Painter, r ui.Rect) {
 			cx, cy := r.X+outer, r.Y+outer
-			if total == 0 {
+			if d.empty {
 				// Nothing to divide: show where the pie would be.
-				painter.FillPath(chart.Sector(cx, cy, inner, outer-t.Space(1), turn), muted(t))
+				painter.FillPath(chart.Sector(cx, cy, inner, outer-t.Space(1), d.turn), muted(t))
 				return
 			}
 			for i, s := range pie {

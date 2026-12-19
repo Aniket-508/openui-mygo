@@ -89,14 +89,57 @@ func (l *Library) Register(def ComponentDef, view View) error {
 	if err := l.checkName(def.Name); err != nil {
 		return err
 	}
+	def.Params = cloneParams(def.Params)
 	if err := l.checkParams(def.Name, def.Params, true); err != nil {
 		return err
 	}
-	def.Params = slices.Clone(def.Params)
-	l.custom = append(slices.Clip(l.custom), def)
+	l.custom = append(l.custom, def)
 	l.views[def.Name] = view
 	l.built = nil
 	return nil
+}
+
+// Type constructors accept variadic slices, which can still belong to the
+// caller. Own every level before validation and compilation of the catalog.
+func cloneParams(params []Param) []Param {
+	out := slices.Clone(params)
+	for i := range out {
+		out[i].typ = cloneType(out[i].typ)
+	}
+	return out
+}
+
+func cloneType(t Type) Type {
+	t.values = slices.Clone(t.values)
+	t.fields = cloneParams(t.fields)
+	t.options = slices.Clone(t.options)
+	for i := range t.options {
+		t.options[i] = cloneType(t.options[i])
+	}
+	if t.of != nil {
+		item := cloneType(*t.of)
+		t.of = &item
+	}
+	return t
+}
+
+func cloneDefault(v openuilang.Value) openuilang.Value {
+	switch x := v.(type) {
+	case openuilang.List:
+		items := make(openuilang.List, len(x))
+		for i, item := range x {
+			items[i] = cloneDefault(item)
+		}
+		return items
+	case *openuilang.Map:
+		out := openuilang.NewMap(x.Len())
+		for k, item := range x.All() {
+			out.Set(k, cloneDefault(item))
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func (l *Library) checkName(name string) error {
@@ -152,6 +195,7 @@ func (l *Library) checkParams(owner string, params []Param, top bool) error {
 			if err != nil || !matches(p.typ, v) {
 				return fail("has a default that does not match its type")
 			}
+			p.def = cloneDefault(v)
 		}
 	}
 	return nil

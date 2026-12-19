@@ -69,7 +69,7 @@ var notes = map[string]string{
 	"Callout": "- shadcn's Alert with Lucide icons. Only `error` takes colour, the theme's `Danger`; the other variants are grey in `openui.Theme`.\n" +
 		"- Bound to a `$boolean`, it shows while the variable is true and gets a dismiss button that sets it to `false` once the reply is finished. Upstream dismisses it on a timer instead.",
 	"Image": "- Framed at 3:2, at most 640 DIPs wide, showing the alt text until the picture loads.\n" +
-		"- It loads only after `Finish`, so half an address never fetches. HTTP(S) URLs without credentials load through MyGo's image cache; absolute paths and `file:` URLs load local files; anything else shows the alt text.\n" +
+		"- Pictures and list thumbnails load only when the reply is `Ready`, subject to `Session.SetImagePolicy`. HTTP(S) URLs without credentials load through MyGo's image cache; absolute paths and `file:` URLs load local files for `Image` only; anything else shows the alt text.\n" +
 		"- In a browser (`js/wasm`) the page fetches the picture, so it loads only from servers that allow cross-origin requests (CORS). The showcase's go.dev banner doesn't, and its frame stays empty in the [playground](/playground/#/showcase).",
 	"CodeBlock": "- Highlighted with the tokenizers of MyGo's code editor, under the language label and a **Copy** button. Long lines scroll sideways.",
 	"Table": "- Every column must hold the same number of cells, at least one, and at most 4096 cells in all. Otherwise the table is hidden with an `invalid-data` diagnostic.\n" +
@@ -216,7 +216,7 @@ Sizes are in DIPs, MyGo's device-independent pixels, with `+"[`openui.Theme`](/t
 	fmt.Fprintf(&b, `
 ## Limits
 
-A reply mounts at most 4096 components, 64 levels deep; the rest is hidden with a `+"`component-limit`"+` diagnostic. A program, a field's value and a tool result are each at most 1 MiB; a longer program cancels the reply with `+"`source-limit`"+`.
+A reply mounts at most 4096 components, 64 levels deep. It also has a shared budget of 4096 tags in tag blocks, table cells and chart values. Content beyond either limit is hidden with a `+"`component-limit`"+` diagnostic. A program, a field's value and a tool result are each at most 1 MiB; an oversized stream is cancelled with `+"`source-limit`"+`, while a rejected edit keeps the previous reply.
 
 ## Not in this catalog
 

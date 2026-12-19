@@ -278,13 +278,15 @@ func export(defs []ComponentDef, version string) *openuilang.Map {
 // schemaVersion distinguishes a library with custom components: a stored
 // message only loads into a library whose components read its arguments
 // the same way. The FNV-1a hash covers the ordered signatures and
-// descriptions, so it is stable across runs and platforms.
+// descriptions and the schemas (including nested defaults).
 func schemaVersion(defs []ComponentDef) string {
 	h := fnv.New64a()
 	for i := range defs {
 		_, _ = h.Write([]byte(defs[i].Signature()))
 		_, _ = h.Write([]byte{0})
 		_, _ = h.Write([]byte(defs[i].Description))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(openuilang.MarshalJSON(objectSchema(defs[i].Params)))
 		_, _ = h.Write([]byte{0})
 	}
 	return fmt.Sprintf("%s+%016x", libraryVersion, h.Sum64())

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"image"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -85,8 +87,37 @@ func TestDemoScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := newChat()
-	if err := a.play(steps, options{size: size{width, height}, scale: 1, fps: 12}, nil); err != nil {
+	o := options{size: size{width, height}, scale: 1, fps: 12, from: 34.5}
+	if err := o.prepare(steps); err != nil {
 		t.Fatal(err)
+	}
+	count := 0
+	if err := a.play(steps, o, func(*image.RGBA) error { count++; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if count != 12 {
+		t.Fatalf("expected one second after the final wait; got %d frames", count)
+	}
+	for _, bad := range []options{
+		{fps: 24, from: 36},
+		{fps: 24, from: 35.499},
+		{fps: 24, duration: 1, from: .999},
+		{fps: 24, from: -1},
+		{fps: 24, from: math.NaN()},
+		{fps: 24, duration: math.Inf(1)},
+		{fps: 0},
+	} {
+		if bad.prepare(steps) == nil {
+			t.Fatalf("accepted invalid recording range: %+v", bad)
+		}
+	}
+	o.from, o.duration = .5, 1
+	if err := o.prepare(steps); err != nil {
+		t.Fatal(err)
+	}
+	count = 0
+	if err := newChat().play(steps, o, func(*image.RGBA) error { count++; return nil }); err != nil || count != 6 {
+		t.Fatalf("explicit clip: %d frames, %v", count, err)
 	}
 	if a.selected != &samples[3] || len(a.session.Diagnostics()) != 0 {
 		t.Fatalf("the script should end on a clean showcase, got %s and %+v", a.selected.name, a.session.Diagnostics())
