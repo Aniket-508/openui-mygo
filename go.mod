@@ -1,4 +1,4 @@
-module github.com/Aniket-508/openui-mygo // v0.2.0
+module github.com/Aniket-508/openui-mygo // v0.3.0
 
 go 1.27.3
 
